@@ -79,6 +79,7 @@ uint32_t clock_fat_time(clock_local_t t);
 typedef struct {
     const char *name;
     const char *posix;
+    const char *date_format;   // e.g. "d/m/Y"; see clock_format_date_fields
 } clock_zone_t;
 
 size_t clock_zone_count(void);
@@ -94,3 +95,15 @@ const char *clock_zone_resolve(const char *setting);
 
 // A setting holds a reasonable NTP server name or IPv4 address.
 bool clock_ntp_server_valid(const char *server);
+
+// Date display. A format uses d (day), m (month), Y (year) and literal
+// separators, e.g. "d/m/Y" -> 28/11/2026. Used for what the web page shows;
+// AT commands and the JSON "time" field stay ISO (YYYY-MM-DD) for programs.
+#define CLOCK_DATE_FORMAT_ISO "Y-m-d"
+// The region's date format, or ISO for a custom POSIX rule.
+const char *clock_zone_date_format(const char *setting);
+void clock_format_date_fields(const char *format, int year, int month, int day,
+                              char *out, size_t out_len);
+// Date plus HH:MM, or HH:MM:SS when seconds is true.
+void clock_format_display(const char *format, clock_local_t t, bool seconds,
+                          char *out, size_t out_len);

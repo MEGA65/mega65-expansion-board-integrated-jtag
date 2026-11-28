@@ -287,8 +287,11 @@ void clock_status(char *out, size_t out_len)
 
 int clock_status_json(char *out, size_t out_len, bool include_zones)
 {
-    char now[24], sync[32], set_ago[16], ntp_ago[16];
-    clock_format_datetime(clock_now(), now, sizeof now);
+    char now[24], display[32], sync[32], set_ago[16], ntp_ago[16];
+    clock_local_t t = clock_now();
+    const char *date_format = clock_zone_date_format(timezone_setting);
+    clock_format_datetime(t, now, sizeof now);
+    clock_format_display(date_format, t, true, display, sizeof display);
     clock_sync_format(sync_mask, sync, sizeof sync);
     uint32_t s = clock_seconds_since_set();
     uint32_t n = clock_seconds_since_ntp();
@@ -298,10 +301,11 @@ int clock_status_json(char *out, size_t out_len, bool include_zones)
 
     // Settings are validated to characters that need no JSON escaping.
     int len = snprintf(out, out_len,
-                       "{\"time\":\"%s\",\"source\":\"%s\",\"set_ago\":%s,"
+                       "{\"time\":\"%s\",\"time_display\":\"%s\",\"date_format\":\"%s\","
+                       "\"source\":\"%s\",\"set_ago\":%s,"
                        "\"sync\":\"%s\",\"ntp_state\":\"%s\",\"ntp_ago\":%s,"
                        "\"ntp_server\":\"%s\",\"timezone\":\"%s\",\"timezone_rule\":\"%s\"",
-                       now, clock_source_name(last_source), set_ago,
+                       now, display, date_format, clock_source_name(last_source), set_ago,
                        sync, clock_ntp_state(), ntp_ago,
                        ntp_server, timezone_setting, rule ? rule : "");
     if (len < 0 || (size_t)len >= out_len) return -1;

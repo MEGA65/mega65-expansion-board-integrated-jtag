@@ -254,7 +254,7 @@
   function showClockStatus(clock) {
     var now = document.getElementById('clockNow');
     var detail = document.getElementById('clockDetail');
-    if (now) now.textContent = clock.time;
+    if (now) now.textContent = clock.time_display || clock.time;
     if (detail) {
       var setBy = 'Set by ' + (SOURCE_NAMES[clock.source] || clock.source);
       if (clock.set_ago !== null && clock.set_ago !== undefined) setBy += ', ' + agoText(clock.set_ago);

@@ -204,6 +204,34 @@ int main(void)
         }
     }
 
+    // Region date formats.
+    {
+        char buf[32];
+        clock_local_t t;
+        CHECK(clock_parse_datetime("2026-11-08 07:05:09", &t));
+        clock_format_display(clock_zone_date_format("Australia/Melbourne"), t, true, buf, sizeof buf);
+        CHECK(strcmp(buf, "08/11/2026 07:05:09") == 0);
+        clock_format_display(clock_zone_date_format("America/New_York"), t, false, buf, sizeof buf);
+        CHECK(strcmp(buf, "11/08/2026 07:05") == 0);
+        clock_format_display(clock_zone_date_format("Europe/Berlin"), t, false, buf, sizeof buf);
+        CHECK(strcmp(buf, "08.11.2026 07:05") == 0);
+        clock_format_display(clock_zone_date_format("Asia/Tokyo"), t, false, buf, sizeof buf);
+        CHECK(strcmp(buf, "2026/11/08 07:05") == 0);
+        clock_format_display(clock_zone_date_format("UTC"), t, true, buf, sizeof buf);
+        CHECK(strcmp(buf, "2026-11-08 07:05:09") == 0);
+        // A custom POSIX rule has no region, so dates stay ISO.
+        clock_format_display(clock_zone_date_format("AEST-10AEDT,M10.1.0,M4.1.0/3"), t, false, buf, sizeof buf);
+        CHECK(strcmp(buf, "2026-11-08 07:05") == 0);
+        clock_format_date_fields("d/m/Y", 2026, 1, 2, buf, sizeof buf);
+        CHECK(strcmp(buf, "02/01/2026") == 0);
+        clock_format_date_fields("d/m/Y", 2026, 1, 2, buf, 6);   // truncates safely
+        CHECK(strlen(buf) < 6);
+        for (size_t i = 0; i < clock_zone_count(); i++) {
+            const char *f = clock_zone_at(i)->date_format;
+            CHECK(f && strchr(f, 'd') && strchr(f, 'm') && strchr(f, 'Y') && strlen(f) == 5);
+        }
+    }
+
     // NTP server names.
     CHECK(clock_ntp_server_valid("pool.ntp.org"));
     CHECK(clock_ntp_server_valid("au.pool.ntp.org"));

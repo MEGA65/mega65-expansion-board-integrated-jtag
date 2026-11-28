@@ -330,6 +330,13 @@ The timezone is a built-in name (`AT+TZ=?` lists them, e.g.
 `Australia/Melbourne`) or any POSIX TZ rule, e.g.
 `AEST-10AEDT,M10.1.0,M4.1.0/3`. Daylight saving follows the rule.
 
+The web page shows dates in the chosen region's usual order, e.g.
+`28/11/2026` for Australia, `11/28/2026` for the US, `28.11.2026` for Germany
+and `2026/11/28` for Japan; a custom POSIX rule shows ISO dates. This covers
+the Date/Time dialog and the `{MODIFIED}` and `{MODIFIED_DATE}` placeholders
+in the file list. Themes that need a sortable date can use `{MODIFIED_ISO}`.
+AT commands and the JSON `time` field always use `YYYY-MM-DD HH:MM:SS`.
+
 The NTP server, timezone and sync mode are saved to `AT_SETTINGS.cfg` as soon
 as they change, without the write grant:
 

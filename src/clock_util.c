@@ -6,66 +6,68 @@
 
 // Zone names are labels only; the rules use plain alphabetic abbreviations
 // rather than "<+03>" style quoting so newlib's tzset() parses every one.
+// The last column is how the region usually writes dates on the web page:
+// d = day, m = month (both two digits), Y = four-digit year.
 static const clock_zone_t zones[] = {
-    { "UTC",                  "UTC0" },
-    { "Europe/London",        "GMT0BST,M3.5.0/1,M10.5.0" },
-    { "Europe/Dublin",        "GMT0IST,M3.5.0/1,M10.5.0" },
-    { "Europe/Lisbon",        "WET0WEST,M3.5.0/1,M10.5.0" },
-    { "Europe/Amsterdam",     "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Berlin",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Brussels",      "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Copenhagen",    "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Madrid",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Oslo",          "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Paris",         "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Prague",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Rome",          "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Stockholm",     "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Vienna",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Warsaw",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Zurich",        "CET-1CEST,M3.5.0,M10.5.0/3" },
-    { "Europe/Athens",        "EET-2EEST,M3.5.0/3,M10.5.0/4" },
-    { "Europe/Helsinki",      "EET-2EEST,M3.5.0/3,M10.5.0/4" },
-    { "Europe/Kyiv",          "EET-2EEST,M3.5.0/3,M10.5.0/4" },
-    { "Europe/Istanbul",      "TRT-3" },
-    { "Europe/Moscow",        "MSK-3" },
-    { "Africa/Lagos",         "WAT-1" },
-    { "Africa/Johannesburg",  "SAST-2" },
-    { "Africa/Nairobi",       "EAT-3" },
-    { "Asia/Dubai",           "GST-4" },
-    { "Asia/Kolkata",         "IST-5:30" },
-    { "Asia/Bangkok",         "ICT-7" },
-    { "Asia/Jakarta",         "WIB-7" },
-    { "Asia/Singapore",       "SGT-8" },
-    { "Asia/Hong_Kong",       "HKT-8" },
-    { "Asia/Shanghai",        "CST-8" },
-    { "Asia/Taipei",          "CST-8" },
-    { "Asia/Manila",          "PHT-8" },
-    { "Asia/Seoul",           "KST-9" },
-    { "Asia/Tokyo",           "JST-9" },
-    { "Australia/Perth",      "AWST-8" },
-    { "Australia/Darwin",     "ACST-9:30" },
-    { "Australia/Adelaide",   "ACST-9:30ACDT,M10.1.0,M4.1.0/3" },
-    { "Australia/Brisbane",   "AEST-10" },
-    { "Australia/Sydney",     "AEST-10AEDT,M10.1.0,M4.1.0/3" },
-    { "Australia/Melbourne",  "AEST-10AEDT,M10.1.0,M4.1.0/3" },
-    { "Australia/Canberra",   "AEST-10AEDT,M10.1.0,M4.1.0/3" },
-    { "Australia/Hobart",     "AEST-10AEDT,M10.1.0,M4.1.0/3" },
-    { "Pacific/Auckland",     "NZST-12NZDT,M9.5.0,M4.1.0/3" },
-    { "Pacific/Honolulu",     "HST10" },
-    { "America/Anchorage",    "AKST9AKDT,M3.2.0,M11.1.0" },
-    { "America/Los_Angeles",  "PST8PDT,M3.2.0,M11.1.0" },
-    { "America/Vancouver",    "PST8PDT,M3.2.0,M11.1.0" },
-    { "America/Phoenix",      "MST7" },
-    { "America/Denver",       "MST7MDT,M3.2.0,M11.1.0" },
-    { "America/Chicago",      "CST6CDT,M3.2.0,M11.1.0" },
-    { "America/Mexico_City",  "CST6" },
-    { "America/New_York",     "EST5EDT,M3.2.0,M11.1.0" },
-    { "America/Toronto",      "EST5EDT,M3.2.0,M11.1.0" },
-    { "America/Halifax",      "AST4ADT,M3.2.0,M11.1.0" },
-    { "America/St_Johns",     "NST3:30NDT,M3.2.0,M11.1.0" },
-    { "America/Sao_Paulo",    "BRT3" },
-    { "America/Buenos_Aires", "ART3" },
+    { "UTC",                  "UTC0",                           "Y-m-d" },
+    { "Europe/London",        "GMT0BST,M3.5.0/1,M10.5.0",       "d/m/Y" },
+    { "Europe/Dublin",        "GMT0IST,M3.5.0/1,M10.5.0",       "d/m/Y" },
+    { "Europe/Lisbon",        "WET0WEST,M3.5.0/1,M10.5.0",      "d/m/Y" },
+    { "Europe/Amsterdam",     "CET-1CEST,M3.5.0,M10.5.0/3",     "d-m-Y" },
+    { "Europe/Berlin",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Brussels",      "CET-1CEST,M3.5.0,M10.5.0/3",     "d/m/Y" },
+    { "Europe/Copenhagen",    "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Madrid",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d/m/Y" },
+    { "Europe/Oslo",          "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Paris",         "CET-1CEST,M3.5.0,M10.5.0/3",     "d/m/Y" },
+    { "Europe/Prague",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Rome",          "CET-1CEST,M3.5.0,M10.5.0/3",     "d/m/Y" },
+    { "Europe/Stockholm",     "CET-1CEST,M3.5.0,M10.5.0/3",     "Y-m-d" },
+    { "Europe/Vienna",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Warsaw",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Zurich",        "CET-1CEST,M3.5.0,M10.5.0/3",     "d.m.Y" },
+    { "Europe/Athens",        "EET-2EEST,M3.5.0/3,M10.5.0/4",   "d/m/Y" },
+    { "Europe/Helsinki",      "EET-2EEST,M3.5.0/3,M10.5.0/4",   "d.m.Y" },
+    { "Europe/Kyiv",          "EET-2EEST,M3.5.0/3,M10.5.0/4",   "d.m.Y" },
+    { "Europe/Istanbul",      "TRT-3",                          "d.m.Y" },
+    { "Europe/Moscow",        "MSK-3",                          "d.m.Y" },
+    { "Africa/Lagos",         "WAT-1",                          "d/m/Y" },
+    { "Africa/Johannesburg",  "SAST-2",                         "Y/m/d" },
+    { "Africa/Nairobi",       "EAT-3",                          "d/m/Y" },
+    { "Asia/Dubai",           "GST-4",                          "d/m/Y" },
+    { "Asia/Kolkata",         "IST-5:30",                       "d/m/Y" },
+    { "Asia/Bangkok",         "ICT-7",                          "d/m/Y" },
+    { "Asia/Jakarta",         "WIB-7",                          "d/m/Y" },
+    { "Asia/Singapore",       "SGT-8",                          "d/m/Y" },
+    { "Asia/Hong_Kong",       "HKT-8",                          "d/m/Y" },
+    { "Asia/Shanghai",        "CST-8",                          "Y/m/d" },
+    { "Asia/Taipei",          "CST-8",                          "Y/m/d" },
+    { "Asia/Manila",          "PHT-8",                          "m/d/Y" },
+    { "Asia/Seoul",           "KST-9",                          "Y.m.d" },
+    { "Asia/Tokyo",           "JST-9",                          "Y/m/d" },
+    { "Australia/Perth",      "AWST-8",                         "d/m/Y" },
+    { "Australia/Darwin",     "ACST-9:30",                      "d/m/Y" },
+    { "Australia/Adelaide",   "ACST-9:30ACDT,M10.1.0,M4.1.0/3", "d/m/Y" },
+    { "Australia/Brisbane",   "AEST-10",                        "d/m/Y" },
+    { "Australia/Sydney",     "AEST-10AEDT,M10.1.0,M4.1.0/3",   "d/m/Y" },
+    { "Australia/Melbourne",  "AEST-10AEDT,M10.1.0,M4.1.0/3",   "d/m/Y" },
+    { "Australia/Canberra",   "AEST-10AEDT,M10.1.0,M4.1.0/3",   "d/m/Y" },
+    { "Australia/Hobart",     "AEST-10AEDT,M10.1.0,M4.1.0/3",   "d/m/Y" },
+    { "Pacific/Auckland",     "NZST-12NZDT,M9.5.0,M4.1.0/3",    "d/m/Y" },
+    { "Pacific/Honolulu",     "HST10",                          "m/d/Y" },
+    { "America/Anchorage",    "AKST9AKDT,M3.2.0,M11.1.0",       "m/d/Y" },
+    { "America/Los_Angeles",  "PST8PDT,M3.2.0,M11.1.0",         "m/d/Y" },
+    { "America/Vancouver",    "PST8PDT,M3.2.0,M11.1.0",         "Y-m-d" },
+    { "America/Phoenix",      "MST7",                           "m/d/Y" },
+    { "America/Denver",       "MST7MDT,M3.2.0,M11.1.0",         "m/d/Y" },
+    { "America/Chicago",      "CST6CDT,M3.2.0,M11.1.0",         "m/d/Y" },
+    { "America/Mexico_City",  "CST6",                           "d/m/Y" },
+    { "America/New_York",     "EST5EDT,M3.2.0,M11.1.0",         "m/d/Y" },
+    { "America/Toronto",      "EST5EDT,M3.2.0,M11.1.0",         "Y-m-d" },
+    { "America/Halifax",      "AST4ADT,M3.2.0,M11.1.0",         "Y-m-d" },
+    { "America/St_Johns",     "NST3:30NDT,M3.2.0,M11.1.0",      "Y-m-d" },
+    { "America/Sao_Paulo",    "BRT3",                           "d/m/Y" },
+    { "America/Buenos_Aires", "ART3",                           "d/m/Y" },
 };
 
 static bool name_equal(const char *a, const char *b)
@@ -371,4 +373,42 @@ bool clock_ntp_server_valid(const char *server)
         if (!isalnum(c) && c != '.' && c != '-') return false;
     }
     return true;
+}
+
+const char *clock_zone_date_format(const char *setting)
+{
+    const clock_zone_t *z = clock_zone_find(setting);
+    return z ? z->date_format : CLOCK_DATE_FORMAT_ISO;
+}
+
+void clock_format_date_fields(const char *format, int year, int month, int day,
+                              char *out, size_t out_len)
+{
+    if (!out || !out_len) return;
+    if (!format || !*format) format = CLOCK_DATE_FORMAT_ISO;
+    size_t n = 0;
+    out[0] = 0;
+    for (const char *f = format; *f && n + 1 < out_len; f++) {
+        char part[8];
+        if (*f == 'd') snprintf(part, sizeof part, "%02d", day);
+        else if (*f == 'm') snprintf(part, sizeof part, "%02d", month);
+        else if (*f == 'Y') snprintf(part, sizeof part, "%04d", year);
+        else { part[0] = *f; part[1] = 0; }
+        size_t len = strlen(part);
+        if (n + len >= out_len) break;
+        memcpy(out + n, part, len);
+        n += len;
+        out[n] = 0;
+    }
+}
+
+void clock_format_display(const char *format, clock_local_t t, bool seconds,
+                          char *out, size_t out_len)
+{
+    int y, mo, d, h, mi, s;
+    clock_to_fields(t, &y, &mo, &d, &h, &mi, &s);
+    char date[16];
+    clock_format_date_fields(format, y, mo, d, date, sizeof date);
+    if (seconds) snprintf(out, out_len, "%s %02d:%02d:%02d", date, h, mi, s);
+    else snprintf(out, out_len, "%s %02d:%02d", date, h, mi);
 }

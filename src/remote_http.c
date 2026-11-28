@@ -2043,13 +2043,24 @@ static void substitution_value(const char *name,
         if (is_dir) snprintf(out, out_len, "-");
         else snprintf(out, out_len, "%lu", (unsigned long)size);
     } else if (ci_equal(name, "MODIFIED") || ci_equal(name, "DATETIME")) {
+        // In the date order of the region chosen in the Date/Time settings.
+        if (!modified || !modified->valid) snprintf(out, out_len, "-");
+        else {
+            char date[16];
+            clock_format_date_fields(clock_zone_date_format(clock_timezone()),
+                                     modified->year, modified->month, modified->day, date, sizeof date);
+            snprintf(tmp, sizeof tmp, "%s %02u:%02u", date, (unsigned)modified->hour, (unsigned)modified->minute);
+            html_escape(tmp, out, out_len);
+        }
+    } else if (ci_equal(name, "MODIFIED_ISO")) {
+        // YYYY-MM-DD HH:MM regardless of region, for themes that sort or parse dates.
         html_escape(modified_text, out, out_len);
     } else if (ci_equal(name, "MODIFIED_DATE") || ci_equal(name, "DATE")) {
-        if (modified_text[0] == '-') snprintf(out, out_len, "-");
+        if (!modified || !modified->valid) snprintf(out, out_len, "-");
         else {
-            char date[11];
-            memcpy(date, modified_text, 10);
-            date[10] = 0;
+            char date[16];
+            clock_format_date_fields(clock_zone_date_format(clock_timezone()),
+                                     modified->year, modified->month, modified->day, date, sizeof date);
             html_escape(date, out, out_len);
         }
     } else if (ci_equal(name, "MODIFIED_TIME") || ci_equal(name, "TIME")) {
