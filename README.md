@@ -198,6 +198,12 @@ AT+JTAGID?                 read JTAG IDCODE, using hijack
 AT+JTAGSTATUS?             read Xilinx BOOTSTS/STAT/BYPASS via CFG_OUT
 AT+HIJACK=1|0              manually assert/release JTAG hijack
 AT+MOUNT                   mount/remount SD card
+AT+CLOCK? / AT+CLOCK=YYYY-MM-DD HH:MM:SS
+                           show/set the date and time (local time)
+AT+NTP[=server]            show/set NTP server; saved to AT_SETTINGS.cfg
+AT+NTPSYNC                 ask the NTP server for the time now
+AT+TZ[=zone|rule]          show/set timezone used for NTP; AT+TZ=? lists zones
+AT+TIMESYNC[=mode]         show/set time sources: all, none, or ntp,browser,host
 AT+HELP                    help
 ```
 
@@ -299,6 +305,73 @@ implementation.  The raw values are diagnostic; if they look byte/bit-swapped,
 compare working-vs-failing runs rather than trusting the decoded fields yet.
 
 
+## Date and time
+
+Files and folders the firmware writes (uploads, fetched cores, `DOWNLOADS/`)
+are stamped with the Pico's clock. The Pico has no battery, so the clock starts
+at **2026-01-01 00:00** at power-on and is then set by whichever sources are
+allowed:
+
+| Source | How | Needs a timezone? |
+|---|---|---|
+| NTP | once WiFi is up, then hourly | yes: NTP gives UTC |
+| browser | the web page offers the viewer's local time each time it loads | no |
+| host | a program such as MEGA65 Commander calls `PUT /clock?source=host` | no |
+| manual | `AT+CLOCK=YYYY-MM-DD HH:MM:SS` over USB or the MEGA65 UART | no |
+
+`AT+TIMESYNC` (or the web settings) chooses the automatic sources: `all`
+(default), `none`, or any list of `ntp`, `browser` and `host`. While NTP is
+allowed and has synced in the last three hours, it wins and browser/host times
+are ignored, so a computer with a wrong clock cannot override it. `AT+CLOCK=`
+is an explicit command and is always applied. On the Pico 2 W the clock also
+survives a soft restart (`ATZ`, firmware updates).
+
+The timezone is a built-in name (`AT+TZ=?` lists them, e.g.
+`Australia/Melbourne`) or any POSIX TZ rule, e.g.
+`AEST-10AEDT,M10.1.0,M4.1.0/3`. Daylight saving follows the rule.
+
+The NTP server, timezone and sync mode are saved to `AT_SETTINGS.cfg` as soon
+as they change, without the write grant:
+
+```ini
+ntp_server=pool.ntp.org
+timezone=Australia/Melbourne
+time_sync=all
+```
+
+`AT+CLOCK?` shows the time, which source last set it and when, and the NTP
+state, for example:
+
+```text
++CLOCK: time="2026-11-28 18:46:00" source=ntp set_ago=42 sync=all ntp=synced ntp_server=pool.ntp.org ntp_ago=42 tz=Australia/Melbourne
+```
+
+HTTP endpoints, subject to the same address rules as the index page:
+
+```text
+GET  /clock                       time, source and settings as JSON
+PUT  /clock?time=YYYY-MM-DD%20HH:MM:SS&source=browser|host
+                                  offer a local time; the JSON "result" says
+                                  applied, ignored-ntp-preferred or
+                                  ignored-source-disabled
+PUT  /clock/sync                  ask the NTP server again now
+GET  /settings/time               settings plus the built-in zone names
+PUT  /settings/time?ntp=...&tz=...&sync=...
+                                  change any of them; saved to AT_SETTINGS.cfg
+```
+
+For example, from Python:
+
+```python
+requests.put(f"{url}/clock", params={
+    "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "source": "host"})
+```
+
+The web page has a settings cog at the right of the write-grant bar; its
+**DATE/TIME** section shows the Pico's time and edits these settings. The page
+files live on the SD card, so copy the updated `sdcard/WWW/` files across to
+get the cog.
+
 ## Write-gate policy
 
 Normal operation treats the SD card as read-only: the loader opens existing core
@@ -329,6 +402,19 @@ and upload with:
 ```bash
 python3 tools/m65j.py /dev/ttyACM0 write local-core.bit remote-core.bit
 ```
+
+Boards without a write-enable switch can turn the grant off in
+`mega65-jtag.cfg`:
+
+```ini
+require_write_grant=0
+```
+
+This covers both the web interface and the USB AT commands (`AT&W`,
+`AT+FILEWRITE`, `AT+MACHINE` and the autofetch settings). The MEGA65-side UART
+still cannot write files or stream bitstreams; that is controlled separately by
+`M65_WRITE_COMMANDS_USB_ONLY` and `M65_STREAM_COMMANDS_USB_ONLY`.
+`AT+WRITEGRANT?` reports the policy as `required=0|1`.
 
 The upload is written to `remote-core.bit.partial`, synced, then renamed into place
 after a complete transfer. Raw sector writes are intentionally not part of the
