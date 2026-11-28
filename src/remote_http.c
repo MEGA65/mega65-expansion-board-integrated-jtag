@@ -18,6 +18,7 @@
 #include "uart_cmd.h"
 #include "write_gate.h"
 #include "clock.h"
+#include "settings_js.h"
 
 #include "mbedtls/sha256.h"
 
@@ -2663,6 +2664,26 @@ static err_t send_theme_install(http_conn_t *c)
     return send_redirect(c, location);
 }
 
+// Adds the built-in settings script (the cog and its dialog) to an index
+// page, whichever template built it, unless the template already loads it.
+static void page_add_settings_script(page_builder_t *pb)
+{
+    static const char tag[] = "<script src=\"/settings.js\" defer></script>";
+    if (!pb->buf || strstr(pb->buf, "/settings.js")) return;
+    size_t tag_len = sizeof tag - 1u;
+    if (pb->len + tag_len + 1u > pb->cap) return;
+    char *body_end = NULL;
+    for (char *p = strstr(pb->buf, "</body>"); p; p = strstr(p + 1, "</body>")) body_end = p;
+    if (!body_end) {
+        page_append(pb, tag);
+        return;
+    }
+    size_t at = (size_t)(body_end - pb->buf);
+    memmove(pb->buf + at + tag_len, pb->buf + at, pb->len - at + 1u);
+    memcpy(pb->buf + at, tag, tag_len);
+    pb->len += tag_len;
+}
+
 static err_t send_index(http_conn_t *c, uint8_t board_rev)
 {
     if (!check_perm(c, REMOTE_AUTH_FILES) && !check_perm(c, REMOTE_AUTH_BITSTREAMS)) {
@@ -2697,6 +2718,7 @@ static err_t send_index(http_conn_t *c, uint8_t board_rev)
         page_append(&pb, "<tr><td colspan=\"4\">List truncated</td></tr>\n");
     }
     append_template_or_fallback(&pb, "WWW/index_bottom.html", default_bottom, NULL, NULL, dir_path, 0, false, NULL, board_rev);
+    page_add_settings_script(&pb);
 
     char header[256];
     snprintf(header, sizeof header,
@@ -3200,7 +3222,12 @@ static err_t handle_clock_request(http_conn_t *c, const char *target_path, bool 
     *handled = true;
     bool get = ci_equal(c->method, "GET");
     bool put = ci_equal(c->method, "PUT");
-    if (ci_equal(target_path, "/clock")) {
+    if (ci_equal(target_path, "/settings.js")) {
+        if (get) {
+            return send_response_bytes(c, 200, "OK", "application/javascript; charset=utf-8",
+                                       m65_settings_js, sizeof m65_settings_js - 1u);
+        }
+    } else if (ci_equal(target_path, "/clock")) {
         if (get) return send_clock_json(c, 200, "OK", NULL, false);
         if (put) return send_clock_set(c);
     } else if (ci_equal(target_path, "/clock/sync")) {
@@ -3219,7 +3246,7 @@ static err_t handle_clock_request_checked(http_conn_t *c, const char *target_pat
 {
     *handled = false;
     if (!ci_equal(target_path, "/clock") && !ci_equal(target_path, "/clock/sync") &&
-        !ci_equal(target_path, "/settings/time")) {
+        !ci_equal(target_path, "/settings/time") && !ci_equal(target_path, "/settings.js")) {
         return ERR_OK;
     }
     *handled = true;

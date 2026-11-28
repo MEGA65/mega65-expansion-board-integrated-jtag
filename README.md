@@ -368,9 +368,11 @@ requests.put(f"{url}/clock", params={
 ```
 
 The web page has a settings cog at the right of the write-grant bar; its
-**DATE/TIME** section shows the Pico's time and edits these settings. The page
-files live on the SD card, so copy the updated `sdcard/WWW/` files across to
-get the cog.
+**DATE/TIME** section shows the Pico's time and edits these settings. The cog
+and its dialog are built into the firmware (`web/settings.js`, served at
+`/settings.js`) and added to every index page, so they work with the built-in
+page, with any `WWW/` theme on the SD card, and with older themes. A theme can
+restyle them through the `settings-*` classes in its own `style.css`.
 
 ## Write-gate policy
 

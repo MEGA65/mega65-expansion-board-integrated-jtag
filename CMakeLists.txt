@@ -70,6 +70,20 @@ add_executable(pico_m65jtag
 )
 
 target_include_directories(pico_m65jtag PRIVATE include)
+
+# Web settings panel (cog + dialog), served by the firmware at /settings.js so
+# it works with the built-in page and with any WWW/ theme on the SD card.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(M65_SETTINGS_JS_H "${CMAKE_CURRENT_BINARY_DIR}/generated/settings_js.h")
+add_custom_command(
+    OUTPUT "${M65_SETTINGS_JS_H}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_text.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/settings.js" "${M65_SETTINGS_JS_H}" m65_settings_js
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/settings.js" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_text.py"
+    COMMENT "Embedding web/settings.js"
+    VERBATIM
+)
+target_sources(pico_m65jtag PRIVATE "${M65_SETTINGS_JS_H}")
 target_include_directories(pico_m65jtag PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(pico_m65jtag PRIVATE
     "${PICO_SDK_PATH}/lib/mbedtls/include"
