@@ -42,3 +42,7 @@ bool remote_http_verify_firmware_package(const char *path, char *err, size_t err
 const char *remote_http_theme_status(void);
 bool remote_http_theme_install(char *err, size_t err_len);
 bool remote_http_theme_install_named(const char *theme_name, char *err, size_t err_len);
+
+// Provided by main.c: writes AT_SETTINGS.cfg to the SD card. Used when the
+// web interface changes saved settings such as the time-sync options.
+bool m65_settings_save(void);

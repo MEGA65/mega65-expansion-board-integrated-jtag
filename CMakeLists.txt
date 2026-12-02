@@ -62,6 +62,8 @@ set(FATFS_SD_SPI_PATH "${CMAKE_CURRENT_LIST_DIR}/third_party/no-OS-FatFS-SD-SPI-
 
 add_executable(pico_m65jtag
     src/bootsel_button.c
+    src/clock.c
+    src/clock_util.c
     src/main.c
     src/uart_cmd.c
     src/jtag_gpio.c
@@ -76,6 +78,20 @@ add_executable(pico_m65jtag
 )
 
 target_include_directories(pico_m65jtag PRIVATE include)
+
+# Web settings panel (cog + dialog), served by the firmware at /settings.js so
+# it works with the built-in page and with any WWW/ theme on the SD card.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(M65_SETTINGS_JS_H "${CMAKE_CURRENT_BINARY_DIR}/generated/settings_js.h")
+add_custom_command(
+    OUTPUT "${M65_SETTINGS_JS_H}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_text.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/settings.js" "${M65_SETTINGS_JS_H}" m65_settings_js
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/settings.js" "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_text.py"
+    COMMENT "Embedding web/settings.js"
+    VERBATIM
+)
+target_sources(pico_m65jtag PRIVATE "${M65_SETTINGS_JS_H}")
 target_include_directories(pico_m65jtag PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(pico_m65jtag PRIVATE
     "${PICO_SDK_PATH}/lib/mbedtls/include"
@@ -143,7 +159,7 @@ if(M65_ENABLE_WIFI_REMOTE)
         message(FATAL_ERROR "M65_ENABLE_WIFI_REMOTE requires a Pico W-class board, e.g. -DPICO_BOARD=pico_w")
     endif()
     target_compile_definitions(pico_m65jtag PRIVATE M65_WIFI_SUPPORTED=1)
-    target_link_libraries(pico_m65jtag pico_cyw43_arch_lwip_poll)
+    target_link_libraries(pico_m65jtag pico_cyw43_arch_lwip_poll pico_lwip_sntp)
 
     # Built-in copy of the default web interface, served when the SD card has
     # no WWW/ files, so the full interface works on any card.
@@ -227,22 +243,21 @@ if(M65_USE_FATFS)
         set_target_properties(${FATFS_SPI_TARGET} PROPERTIES INTERFACE_SOURCES "${FATFS_SPI_SOURCES}")
     endif()
 
-    if (NOT PICO_RP2040)
-        if(FATFS_SPI_SOURCES)
-            list(REMOVE_ITEM FATFS_SPI_SOURCES
-                "${FATFS_SPI_CMAKE_DIR}/src/rtc.c"
-            )
-            set_target_properties(${FATFS_SPI_TARGET} PROPERTIES INTERFACE_SOURCES "${FATFS_SPI_SOURCES}")
-        endif()
-        target_sources(pico_m65jtag PRIVATE src/rtc_rp2350.c)
-
-        get_target_property(FATFS_SPI_LIBS ${FATFS_SPI_TARGET} INTERFACE_LINK_LIBRARIES)
-        if(FATFS_SPI_LIBS)
-            list(REMOVE_ITEM FATFS_SPI_LIBS
-                hardware_rtc
-            )
-            set_target_properties(${FATFS_SPI_TARGET} PROPERTIES INTERFACE_LINK_LIBRARIES "${FATFS_SPI_LIBS}")
-        endif()
+    # The library's own clock (src/rtc.c, RP2040 hardware RTC) is replaced on
+    # both chips by src/clock.c, which provides get_fattime() from the SDK's
+    # always-on timer and is set by NTP, the web page, host tools or AT+CLOCK.
+    if(FATFS_SPI_SOURCES)
+        list(REMOVE_ITEM FATFS_SPI_SOURCES
+            "${FATFS_SPI_CMAKE_DIR}/src/rtc.c"
+        )
+        set_target_properties(${FATFS_SPI_TARGET} PROPERTIES INTERFACE_SOURCES "${FATFS_SPI_SOURCES}")
+    endif()
+    get_target_property(FATFS_SPI_LIBS ${FATFS_SPI_TARGET} INTERFACE_LINK_LIBRARIES)
+    if(FATFS_SPI_LIBS)
+        list(REMOVE_ITEM FATFS_SPI_LIBS
+            hardware_rtc
+        )
+        set_target_properties(${FATFS_SPI_TARGET} PROPERTIES INTERFACE_LINK_LIBRARIES "${FATFS_SPI_LIBS}")
     endif()
 
     target_link_libraries(pico_m65jtag ${FATFS_SPI_TARGET})

@@ -12,6 +12,7 @@
 #include "uart_cmd.h"
 #include "storage.h"
 #include "bootsel_button.h"
+#include "clock.h"
 #include "core_file.h"
 #include "core_filter.h"
 #include "jtag_gpio.h"
@@ -45,6 +46,9 @@
 
 #define AT_SETTINGS_PATH "AT_SETTINGS.cfg"
 static remote_auth_config_t remote_cfg;
+// From require_write_grant in mega65-jtag.cfg, the same switch the web
+// interface obeys. Stays true (grant required) until the file says otherwise.
+static bool write_grant_required = true;
 
 typedef enum {
     CMD_MODE_AT = 0,
@@ -359,6 +363,7 @@ static bool require_write_authority(const char *cmd)
                         cmd, uart_cmd_source_name(uart_cmd_last_source()));
         return false;
     }
+    if (!write_grant_required) return true;
 #if M65_WRITE_ENABLE_PIN == 255
     uart_cmd_printf("ERR %s write commands disabled: M65_WRITE_ENABLE_PIN=255\n", cmd);
     return false;
@@ -561,6 +566,8 @@ static bool at_command_preserves_autofetch(const char *arg)
     if (ci_equal(tmp, "THEMESTATUS") || ci_equal(tmp, "WEBTHEMESTATUS")) return true;
     if (ci_equal(tmp, "FETCHNOW") || ci_equal(tmp, "AUTOFETCHNOW") || ci_equal(tmp, "AFNOW")) return true;
     if (ci_equal(tmp, "VERBOSE") || ci_equal(tmp, "WIFIVERBOSE") || ci_equal(tmp, "DEBUG")) return true;
+    if (ci_equal(tmp, "CLOCK") || ci_equal(tmp, "NTP") || ci_equal(tmp, "NTPSYNC") ||
+        ci_equal(tmp, "TZ") || ci_equal(tmp, "TIMEZONE") || ci_equal(tmp, "TIMESYNC")) return true;
     if (query_only &&
         (ci_equal(tmp, "AUTOFETCH") || ci_equal(tmp, "FETCHINTERVAL") || ci_equal(tmp, "FETCHBOARD"))) {
         return true;
@@ -577,6 +584,7 @@ static void at_settings_reset_defaults(void)
     remote_http_set_verbose(at_settings.verbose);
     machine_identity_set_name("");
     machine_identity_set_board_rev(0);
+    clock_settings_reset_defaults();
     remote_http_autofetch_reset_schedule();
 }
 
@@ -636,6 +644,8 @@ static void at_settings_load(void)
                 char *end = NULL;
                 unsigned long v = strtoul(value, &end, 10);
                 if (!*end && v <= 2u) at_settings.verbose = (uint8_t)v;
+            } else {
+                clock_settings_load_kv(key, value);
             }
         }
         line = strtok_r(NULL, "\n", &save);
@@ -645,12 +655,20 @@ static void at_settings_load(void)
     remote_http_autofetch_reset_schedule();
 }
 
+static void write_policy_reload(void)
+{
+    char err[96];
+    write_grant_required = remote_auth_load(&remote_cfg, err, sizeof err) ?
+                           remote_cfg.require_write_grant : true;
+}
+
 static void sd_backed_config_reload(bool announce)
 {
     if (!ensure_mount_quiet()) return;
     char old_name[M65_MACHINE_NAME_MAX + 1u];
     snprintf(old_name, sizeof old_name, "%s", machine_identity_name());
     at_settings_load();
+    write_policy_reload();
     // Re-enumerate USB only if the advertised name actually changed.
     if (machine_identity_name()[0] && strcmp(old_name, machine_identity_name()) != 0) {
         usb_reconnect_schedule();
@@ -709,7 +727,7 @@ static bool at_settings_save(void)
         uart_cmd_printf("ERROR: AT&W open failed: %s\r\n", storage_last_error());
         return false;
     }
-    char buf[192];
+    char buf[384];
     int n = snprintf(buf, sizeof buf,
                      "autofetch=%s\n"
                      "fetch_interval_hours=%lu\n"
@@ -722,6 +740,10 @@ static bool at_settings_save(void)
                      at_settings.fetch_board_rev == 6 ? "6" : "remote",
                      (unsigned)at_settings.verbose,
                      machine_identity_name());
+    if (n > 0 && n < (int)sizeof buf) {
+        int m = clock_settings_format(buf + n, sizeof buf - (size_t)n);
+        n = (m < 0) ? -1 : n + m;
+    }
     size_t put = 0;
     bool ok = n > 0 && n < (int)sizeof buf &&
               storage_write(&f, buf, (size_t)n, &put) && put == (size_t)n &&
@@ -876,6 +898,12 @@ static void cmd_help(void)
         "+HELP: AT+MACHINE[=name]  show/set machine name; saved to SD card\n"
         "+HELP: ATS60?              seconds since last successful auto-fetch\n"
         "+HELP: ATS61?              auto-fetch running flag\n"
+        "+HELP: AT+CLOCK?           show date/time, which source set it, and sync settings\n"
+        "+HELP: AT+CLOCK=YYYY-MM-DD HH:MM:SS set the date/time (local time)\n"
+        "+HELP: AT+NTP[=server]     show/set NTP server; saved to SD card\n"
+        "+HELP: AT+NTPSYNC          ask the NTP server for the time now\n"
+        "+HELP: AT+TZ[=zone|rule]   show/set timezone for NTP; AT+TZ=? lists zones\n"
+        "+HELP: AT+TIMESYNC[=mode]  show/set sync sources: all, none, or ntp,browser,host\n"
         "+HELP: AT&W                save AT settings to SD card\n"
         "+HELP: ATZ                 soft reboot Pico and reload saved settings\n"
         "+HELP: AT+WRITEGRANT?      show write-authority status\n"
@@ -1156,6 +1184,102 @@ static void cmd_machine(char *arg, bool have_value)
     if (have_value) usb_reconnect_schedule();
 }
 
+bool m65_settings_save(void)
+{
+    return at_settings_save();
+}
+
+static void clock_print_status(void)
+{
+    char status[288];
+    clock_status(status, sizeof status);
+    uart_cmd_printf("+CLOCK: %s\r\n", status);
+}
+
+static bool clock_settings_saved(void)
+{
+    // Time settings are not security sensitive, so they save without the
+    // write grant. at_settings_save prints its own error on failure.
+    if (at_settings_save()) return true;
+    at_error("SETTING APPLIED BUT NOT SAVED TO SD CARD");
+    return false;
+}
+
+static void cmd_clock(char *arg, bool have_value)
+{
+    if (have_value) {
+        clock_local_t t;
+        if (!clock_parse_datetime(arg, &t)) {
+            at_error("CLOCK EXPECTS YYYY-MM-DD HH:MM:SS (1980-2107)");
+            return;
+        }
+        clock_set(t, CLOCK_SOURCE_MANUAL);
+    }
+    clock_print_status();
+    at_ok();
+}
+
+static void cmd_ntp(char *arg, bool have_value)
+{
+    if (have_value) {
+        if (!clock_set_ntp_server(trim_line(arg))) {
+            at_error("NTP EXPECTS A HOST NAME OR IPV4 ADDRESS, E.G. POOL.NTP.ORG");
+            return;
+        }
+        if (!clock_settings_saved()) return;
+    }
+    clock_print_status();
+    at_ok();
+}
+
+static void cmd_ntp_sync(void)
+{
+    if (!clock_ntp_sync_now()) {
+        at_error(remote_http_active() ? "NTP IS OFF; SEE AT+TIMESYNC" : "NETWORK IS NOT UP");
+        return;
+    }
+    uart_cmd_puts("+NTPSYNC: requested\r\n");
+    at_ok();
+}
+
+static void cmd_tz(char *arg, bool have_value)
+{
+    if (have_value) {
+        arg = trim_line(arg);
+        if (strcmp(arg, "?") == 0) {
+            for (size_t i = 0; i < clock_zone_count(); i++) {
+                const clock_zone_t *z = clock_zone_at(i);
+                uart_cmd_printf("+TZ: %s %s\r\n", z->name, z->posix);
+            }
+            at_ok();
+            return;
+        }
+        if (!clock_set_timezone(arg)) {
+            at_error("TZ EXPECTS A ZONE FROM AT+TZ=? OR A POSIX RULE, E.G. AEST-10AEDT,M10.1.0,M4.1.0/3");
+            return;
+        }
+        if (!clock_settings_saved()) return;
+    }
+    const char *rule = clock_zone_resolve(clock_timezone());
+    uart_cmd_printf("+TZ: %s %s\r\n", clock_timezone(), rule ? rule : "");
+    at_ok();
+}
+
+static void cmd_timesync(char *arg, bool have_value)
+{
+    if (have_value) {
+        uint8_t mask;
+        if (!clock_sync_parse(arg, &mask)) {
+            at_error("TIMESYNC EXPECTS ALL, NONE, OR A LIST OF NTP,BROWSER,HOST");
+            return;
+        }
+        clock_set_sync_mask(mask);
+        if (!clock_settings_saved()) return;
+    }
+    clock_print_status();
+    at_ok();
+}
+
 static void cmd_fetch_status(void)
 {
     uart_status_line("+FETCHSTATUS: ",
@@ -1240,8 +1364,9 @@ static void cmd_theme_install(void)
 static void cmd_authority(void)
 {
     uint32_t remaining = write_gate_remaining_ms();
-    uart_cmd_printf("OK A source=%s physical=%lu active=%lu remaining_ms=%lu write_pin=GP%u timeout_ms=%lu write_usb_only=%lu\n",
+    uart_cmd_printf("OK A source=%s required=%lu physical=%lu active=%lu remaining_ms=%lu write_pin=GP%u timeout_ms=%lu write_usb_only=%lu\n",
                     uart_cmd_source_name(uart_cmd_last_source()),
+                    (unsigned long)(write_grant_required ? 1u : 0u),
                     (unsigned long)(write_gate_physical_asserted() ? 1u : 0u),
                     (unsigned long)(remaining != 0 ? 1u : 0u),
                     (unsigned long)remaining,
@@ -2527,6 +2652,16 @@ static void dispatch_at(char *arg)
     } else if (ci_equal(cmd, "MACHINE") || ci_equal(cmd, "MACHINENAME") ||
                ci_equal(cmd, "NAME") || ci_equal(cmd, "IDENTITY")) {
         cmd_machine(param, have_value);
+    } else if (ci_equal(cmd, "CLOCK") || ci_equal(cmd, "TIME") || ci_equal(cmd, "DATE")) {
+        cmd_clock(param, have_value);
+    } else if (ci_equal(cmd, "NTP") || ci_equal(cmd, "NTPSERVER")) {
+        cmd_ntp(param, have_value);
+    } else if (ci_equal(cmd, "NTPSYNC")) {
+        cmd_ntp_sync();
+    } else if (ci_equal(cmd, "TZ") || ci_equal(cmd, "TIMEZONE")) {
+        cmd_tz(param, have_value);
+    } else if (ci_equal(cmd, "TIMESYNC")) {
+        cmd_timesync(param, have_value);
     } else if (ci_equal(cmd, "WRITEGRANT") || ci_equal(cmd, "AUTH")) {
         cmd_authority();
     } else if (ci_equal(cmd, "REMOTE")) {
@@ -2613,6 +2748,8 @@ int main(void)
     stdio_init_all();
     boot_diag_stage(3, "stdio-init");
 
+    clock_init();
+
     sleep_ms(200);
 
     activity_led_init();
@@ -2661,6 +2798,7 @@ int main(void)
                 sd_backed_config_reload(false);
             } else {
                 at_settings_load();
+                write_policy_reload();
                 if (machine_identity_name()[0]) usb_reconnect_schedule();
                 remote_http_init();
                 sd_config_loaded = false;
@@ -2670,6 +2808,7 @@ int main(void)
         }
         sd_hotplug_poll();
         remote_http_poll();
+        clock_poll(remote_http_active());
         if (remote_init_done) {
             remote_http_autofetch_poll(at_settings.autofetch, at_settings.fetch_interval_hours, at_settings.fetch_board_rev);
         }

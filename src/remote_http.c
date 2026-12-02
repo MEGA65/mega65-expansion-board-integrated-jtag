@@ -17,6 +17,8 @@
 #include "storage.h"
 #include "uart_cmd.h"
 #include "write_gate.h"
+#include "clock.h"
+#include "settings_js.h"
 #include "www_assets.h"
 
 #include "mbedtls/sha256.h"
@@ -2118,13 +2120,24 @@ static void substitution_value(const char *name,
         if (is_dir) snprintf(out, out_len, "-");
         else snprintf(out, out_len, "%lu", (unsigned long)size);
     } else if (ci_equal(name, "MODIFIED") || ci_equal(name, "DATETIME")) {
+        // In the date order of the region chosen in the Date/Time settings.
+        if (!modified || !modified->valid) snprintf(out, out_len, "-");
+        else {
+            char date[16];
+            clock_format_date_fields(clock_zone_date_format(clock_timezone()),
+                                     modified->year, modified->month, modified->day, date, sizeof date);
+            snprintf(tmp, sizeof tmp, "%s %02u:%02u", date, (unsigned)modified->hour, (unsigned)modified->minute);
+            html_escape(tmp, out, out_len);
+        }
+    } else if (ci_equal(name, "MODIFIED_ISO")) {
+        // YYYY-MM-DD HH:MM regardless of region, for themes that sort or parse dates.
         html_escape(modified_text, out, out_len);
     } else if (ci_equal(name, "MODIFIED_DATE") || ci_equal(name, "DATE")) {
-        if (modified_text[0] == '-') snprintf(out, out_len, "-");
+        if (!modified || !modified->valid) snprintf(out, out_len, "-");
         else {
-            char date[11];
-            memcpy(date, modified_text, 10);
-            date[10] = 0;
+            char date[16];
+            clock_format_date_fields(clock_zone_date_format(clock_timezone()),
+                                     modified->year, modified->month, modified->day, date, sizeof date);
             html_escape(date, out, out_len);
         }
     } else if (ci_equal(name, "MODIFIED_TIME") || ci_equal(name, "TIME")) {
@@ -2761,6 +2774,7 @@ static err_t send_theme_install(http_conn_t *c)
 //    restarted, e.g. after a firmware update), so nobody has to click;
 //  - updates the "Write grant" line in place, so pressing the write-enable
 //    button shows up without a reload.
+// The settings cog (web/settings.js) is moved back into the rebuilt bar.
 // It holds off while window.m65Busy is set: the page's own upload/delete
 // sequence is running and will reload by itself when it finishes. The
 // server handles one connection at a time, so polling also pauses briefly
@@ -2781,8 +2795,10 @@ static const char sd_watch_script_fmt[] =
     "var policy=spans.length?spans[spans.length-1].outerHTML:'';"
     "s.className=(s.className.replace(/\\bgrant-(active|inactive)\\b/g,'')+' grant-'+(on?'active':'inactive'))"
     ".replace(/\\s+/g,' ').trim();"
+    "var cog=document.getElementById('settingsButton');"
     "s.innerHTML='<strong>Write grant:</strong> '+(on?'active':'inactive')+' <span>'+"
-    "(on?n+' seconds remaining':'Press button above user-port to enable writing')+'</span>'+policy;}"
+    "(on?n+' seconds remaining':'Press button above user-port to enable writing')+'</span>'+policy;"
+    "if(cog)s.appendChild(cog);}"
     "function sdState(cb,timeout){"
     "var x=new XMLHttpRequest();x.open('GET','/sd-state',true);x.timeout=timeout;"
     "x.onload=function(){cb(x.status===200?x.responseText:null);};"
@@ -2873,6 +2889,14 @@ static void index_append_sd_problem(page_builder_t *pb, const char *dir_path)
     page_append(pb, row);
 }
 
+// Adds the built-in settings script (the cog and its dialog) to an index
+// page, whichever template built it, unless the template already loads it.
+static void page_add_settings_script(page_builder_t *pb)
+{
+    if (!pb->buf || strstr(pb->buf, "/settings.js")) return;
+    page_insert_before_body_end(pb, "<script src=\"/settings.js\" defer></script>");
+}
+
 static err_t send_index(http_conn_t *c, uint8_t board_rev)
 {
     if (!check_perm(c, REMOTE_AUTH_FILES) && !check_perm(c, REMOTE_AUTH_BITSTREAMS)) {
@@ -2918,6 +2942,7 @@ static err_t send_index(http_conn_t *c, uint8_t board_rev)
     snprintf(sd_watch, sizeof sd_watch, sd_watch_script_fmt,
              (unsigned long)gen_at_listing, (unsigned long)m65_boot_id());
     page_insert_before_body_end(&pb, sd_watch);
+    page_add_settings_script(&pb);
 
     char header[256];
     snprintf(header, sizeof header,
@@ -3393,6 +3418,137 @@ static int find_header_end(const char *buf, size_t len, size_t *end_len)
     return -1;
 }
 
+// --- Date/time endpoints -------------------------------------------------
+//
+//   GET /clock                       current time, source and settings (JSON)
+//   PUT /clock?time=YYYY-MM-DD%20HH:MM:SS&source=browser|host
+//                                    offer the client's local time; applied
+//                                    or ignored according to the sync mode
+//   PUT /clock/sync                  ask the NTP server again now
+//   GET /settings/time               settings plus the built-in zone names
+//   PUT /settings/time?ntp=...&tz=...&sync=...
+//                                    change any of the three; saved to
+//                                    AT_SETTINGS.cfg. No write grant needed.
+
+static err_t send_clock_json(http_conn_t *c, int code, const char *reason,
+                             const char *result, bool include_zones)
+{
+    static char body[3072];   // static: too big for the stack; worst case today is ~1.5 KB
+    int n = 0;
+    if (result) {
+        n = snprintf(body, sizeof body, "{\"result\":\"%s\",\"clock\":", result);
+        if (n < 0 || (size_t)n >= sizeof body) return send_error(c, 500, "Internal Server Error", "clock status too large");
+    }
+    int m = clock_status_json(body + n, sizeof body - (size_t)n, include_zones);
+    if (m < 0) return send_error(c, 500, "Internal Server Error", "clock status too large");
+    n += m;
+    if (result) {
+        if ((size_t)n + 2u > sizeof body) return send_error(c, 500, "Internal Server Error", "clock status too large");
+        body[n++] = '}';
+        body[n] = 0;
+    }
+    return send_response(c, code, reason, "application/json", body);
+}
+
+static err_t send_clock_set(http_conn_t *c)
+{
+    char time_text[40];
+    char source_text[16] = "host";
+    if (!parse_query_value(c->target, "time", time_text, sizeof time_text)) {
+        return send_error(c, 400, "Bad Request", "missing time=YYYY-MM-DD HH:MM:SS");
+    }
+    parse_query_value(c->target, "source", source_text, sizeof source_text);
+    clock_source_t source;
+    if (ci_equal(source_text, "browser") || ci_equal(source_text, "web")) source = CLOCK_SOURCE_BROWSER;
+    else if (ci_equal(source_text, "host") || ci_equal(source_text, "commander")) source = CLOCK_SOURCE_HOST;
+    else return send_error(c, 400, "Bad Request", "source must be browser or host");
+
+    clock_local_t t;
+    if (!clock_parse_datetime(time_text, &t)) {
+        return send_error(c, 400, "Bad Request", "time must be YYYY-MM-DD HH:MM:SS between 1980 and 2107");
+    }
+    clock_set_result_t r = clock_set(t, source);
+    return send_clock_json(c, 200, "OK", clock_set_result_name(r), false);
+}
+
+static err_t send_clock_sync(http_conn_t *c)
+{
+    bool ok = clock_ntp_sync_now();
+    return send_clock_json(c, 200, "OK", ok ? "ntp-requested" : "ntp-unavailable", false);
+}
+
+static err_t send_time_settings_update(http_conn_t *c)
+{
+    if (!check_perm(c, REMOTE_AUTH_FILES)) {
+        return send_error(c, 403, "Forbidden", "settings changes not allowed from this address");
+    }
+    char ntp[64], tz[64], sync[48];
+    bool have_ntp = parse_query_value(c->target, "ntp", ntp, sizeof ntp);
+    bool have_tz = parse_query_value(c->target, "tz", tz, sizeof tz);
+    bool have_sync = parse_query_value(c->target, "sync", sync, sizeof sync);
+    if (!have_ntp && !have_tz && !have_sync) {
+        return send_error(c, 400, "Bad Request", "nothing to change: use ntp=, tz= and/or sync=");
+    }
+
+    // Check everything before changing anything.
+    uint8_t mask = 0;
+    if (have_ntp && !clock_ntp_server_valid(ntp)) {
+        return send_error(c, 400, "Bad Request", "ntp must be a host name or IPv4 address");
+    }
+    if (have_tz && !clock_zone_resolve(tz)) {
+        return send_error(c, 400, "Bad Request", "tz must be a listed zone or a POSIX rule");
+    }
+    if (have_sync && !clock_sync_parse(sync, &mask)) {
+        return send_error(c, 400, "Bad Request", "sync must be all, none, or a list of ntp,browser,host");
+    }
+
+    if (have_ntp) clock_set_ntp_server(ntp);
+    if (have_tz) clock_set_timezone(tz);
+    if (have_sync) clock_set_sync_mask(mask);
+    bool saved = m65_settings_save();
+    return send_clock_json(c, 200, "OK", saved ? "saved" : "applied-not-saved", true);
+}
+
+static err_t handle_clock_request(http_conn_t *c, const char *target_path, bool *handled)
+{
+    *handled = true;
+    bool get = ci_equal(c->method, "GET");
+    bool put = ci_equal(c->method, "PUT");
+    if (ci_equal(target_path, "/settings.js")) {
+        if (get) {
+            return send_response_bytes(c, 200, "OK", "application/javascript; charset=utf-8",
+                                       m65_settings_js, sizeof m65_settings_js - 1u);
+        }
+    } else if (ci_equal(target_path, "/clock")) {
+        if (get) return send_clock_json(c, 200, "OK", NULL, false);
+        if (put) return send_clock_set(c);
+    } else if (ci_equal(target_path, "/clock/sync")) {
+        if (put) return send_clock_sync(c);
+    } else if (ci_equal(target_path, "/settings/time")) {
+        if (get) return send_clock_json(c, 200, "OK", NULL, true);
+        if (put) return send_time_settings_update(c);
+    } else {
+        *handled = false;
+        return ERR_OK;
+    }
+    return send_error(c, 405, "Method Not Allowed", "use GET to read or PUT to change");
+}
+
+static err_t handle_clock_request_checked(http_conn_t *c, const char *target_path, bool *handled)
+{
+    *handled = false;
+    if (!ci_equal(target_path, "/clock") && !ci_equal(target_path, "/clock/sync") &&
+        !ci_equal(target_path, "/settings/time") && !ci_equal(target_path, "/settings.js")) {
+        return ERR_OK;
+    }
+    *handled = true;
+    // Same address rule as viewing the index page.
+    if (!check_perm(c, REMOTE_AUTH_FILES) && !check_perm(c, REMOTE_AUTH_BITSTREAMS)) {
+        return send_error(c, 403, "Forbidden", "remote address not allowed");
+    }
+    return handle_clock_request(c, target_path, handled);
+}
+
 static err_t parse_headers(http_conn_t *c)
 {
     char version[16];
@@ -3457,6 +3613,13 @@ static err_t parse_headers(http_conn_t *c)
     if ((ci_equal(c->method, "GET") || ci_equal(c->method, "PUT")) &&
         ci_equal(target_path, "/theme/install")) {
         return send_theme_install(c);
+    }
+
+    // Time requests are tiny, so they are served even during a core fetch.
+    {
+        bool handled = false;
+        err_t clock_err = handle_clock_request_checked(c, target_path, &handled);
+        if (handled) return clock_err;
     }
 
     if (ci_equal(c->method, "GET") && ci_equal(target_path, "/sd-state")) {

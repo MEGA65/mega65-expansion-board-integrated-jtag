@@ -47,4 +47,16 @@
 // retransmission sooner on our local-control LAN use case.
 #define LWIP_TCP_RTO_TIME               1000
 
+// SNTP client for the Pico's wall clock (src/clock.c). One extra lwIP
+// timeout is needed for its poll timer.
+#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
+#define SNTP_SERVER_DNS                 1
+#define SNTP_STARTUP_DELAY              0
+#define SNTP_UPDATE_DELAY               3600000
+#if !defined(__ASSEMBLER__)
+#include <stdint.h>
+void m65_clock_sntp_set_utc(uint32_t utc_seconds);
+#endif
+#define SNTP_SET_SYSTEM_TIME(sec)       m65_clock_sntp_set_utc((uint32_t)(sec))
+
 #endif
