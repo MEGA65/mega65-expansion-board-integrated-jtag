@@ -13,6 +13,7 @@
 #include "storage.h"
 #include "bootsel_button.h"
 #include "clock.h"
+#include "firmware_files.h"
 #include "core_file.h"
 #include "core_filter.h"
 #include "jtag_gpio.h"
@@ -890,6 +891,9 @@ static void cmd_help(void)
         "+HELP: AT+FETCHNOW[=3|6|remote] fetch mirror manifest now\n"
         "+HELP: AT+FWSTATUS?        show fetched firmware update candidate\n"
         "+HELP: AT+FWUPDATE         install fetched verified firmware update\n"
+        "+HELP: AT+FWLIST           list .uf2 firmware files on the SD card\n"
+        "+HELP: AT+HTTPSTAT?        web server state and network memory pools\n"
+        "+HELP: AT+FWUPDATE=path    install a listed .uf2, e.g. FIRMWARE/new.uf2\n"
         "+HELP: AT+THEMESTATUS?     show fetched WWW theme candidate\n"
         "+HELP: AT+THEMEINSTALL     install fetched WWW theme; needs write grant\n"
         "+HELP: AT+FETCHINTERVAL[=hours] show/set auto-update interval; min 3\n"
@@ -1073,6 +1077,9 @@ static void cmd_wifi(void)
 {
     uart_status_line("+WIFI: ", remote_http_status());
     uart_status_line("+WIFIDIAG: ", remote_http_wifi_diag());
+    char radio[128];
+    remote_http_radio_status(radio, sizeof radio);
+    uart_cmd_printf("+WIFIRADIO: %s\r\n", radio);
     at_ok();
 }
 
@@ -1321,7 +1328,31 @@ static void cmd_firmware_status(void)
     at_ok();
 }
 
-static void cmd_firmware_update(void)
+static bool fw_list_line(const char *path, uint32_t size, const storage_timestamp_t *modified, void *ctx)
+{
+    (void)ctx;
+    if (modified && modified->valid) {
+        uart_cmd_printf("+FWLIST: %s %lu %04u-%02u-%02u %02u:%02u\r\n", path, (unsigned long)size,
+                        (unsigned)modified->year, (unsigned)modified->month, (unsigned)modified->day,
+                        (unsigned)modified->hour, (unsigned)modified->minute);
+    } else {
+        uart_cmd_printf("+FWLIST: %s %lu -\r\n", path, (unsigned long)size);
+    }
+    return true;
+}
+
+static void cmd_firmware_list(void)
+{
+    if (!ensure_mount_quiet()) {
+        at_error("NO SD CARD");
+        return;
+    }
+    unsigned n = firmware_files_list(fw_list_line, NULL);
+    uart_cmd_printf("+FWLIST: %u file(s); install with AT+FWUPDATE=<path>\r\n", n);
+    at_ok();
+}
+
+static void cmd_firmware_update(char *arg, bool have_value)
 {
     // Same rule as the other write commands: USB only, with the physical
     // write-enable asserted, so the MEGA65-side UART cannot replace firmware
@@ -1330,8 +1361,24 @@ static void cmd_firmware_update(void)
         at_error("BUSY FETCHING");
         return;
     }
-    char err[128];
-    if (!remote_http_firmware_update(err, sizeof err)) {
+    char err[160];
+    char path[160];
+    bool ok;
+    if (have_value) {
+        // AT+FWUPDATE=<path>: any .uf2 listed by AT+FWLIST.
+        if (!firmware_path_normalise(trim_line(arg), firmware_install_path_ok, path, sizeof path)) {
+            at_error("FWUPDATE EXPECTS A .UF2 IN THE TOP LEVEL, FIRMWARE/ OR DOWNLOADS/; SEE AT+FWLIST");
+            return;
+        }
+        if (!ensure_mount_quiet() || !firmware_file_exists(path)) {
+            at_error("FIRMWARE FILE NOT FOUND");
+            return;
+        }
+        ok = remote_http_firmware_install_file(path, err, sizeof err);
+    } else {
+        ok = remote_http_firmware_update(err, sizeof err);
+    }
+    if (!ok) {
         at_error(err[0] ? err : "FIRMWARE UPDATE FAILED");
         return;
     }
@@ -2638,7 +2685,9 @@ static void dispatch_at(char *arg)
     } else if (ci_equal(cmd, "FWSTATUS") || ci_equal(cmd, "FIRMWARESTATUS")) {
         cmd_firmware_status();
     } else if (ci_equal(cmd, "FWUPDATE") || ci_equal(cmd, "FIRMWAREUPDATE")) {
-        cmd_firmware_update();
+        cmd_firmware_update(param, have_value);
+    } else if (ci_equal(cmd, "FWLIST") || ci_equal(cmd, "FIRMWARELIST")) {
+        cmd_firmware_list();
     } else if (ci_equal(cmd, "THEMESTATUS") || ci_equal(cmd, "WEBTHEMESTATUS")) {
         cmd_theme_status();
     } else if (ci_equal(cmd, "THEMEINSTALL") || ci_equal(cmd, "WEBTHEMEINSTALL")) {
@@ -2670,6 +2719,11 @@ static void dispatch_at(char *arg)
         cmd_wifi();
     } else if (ci_equal(cmd, "WIFIPROBE")) {
         cmd_wifi_probe();
+    } else if (ci_equal(cmd, "HTTPSTAT") || ci_equal(cmd, "NETSTAT")) {
+        char st[320];
+        remote_http_debug_status(st, sizeof st);
+        uart_cmd_printf("+HTTPSTAT: %s\r\n", st);
+        at_ok();
     } else if (ci_equal(cmd, "SDCARD") || ci_equal(cmd, "SDSTATUS")) {
         cmd_sdcard();
     } else if (ci_equal(cmd, "SDMODE")) {

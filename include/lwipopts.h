@@ -22,7 +22,19 @@
 #define LWIP_NETIF_STATUS_CALLBACK      1
 #define LWIP_NETIF_LINK_CALLBACK        1
 #define LWIP_NETIF_TX_SINGLE_PBUF       1
-#define LWIP_STATS                      0
+// Memory-pool counters only, for AT+HTTPSTAT? (pbuf pool and TCP pools).
+#define LWIP_STATS                      1
+#define LWIP_STATS_DISPLAY              0
+#define MEMP_STATS                      1
+#define MEM_STATS                       1
+#define LINK_STATS                      0
+#define ETHARP_STATS                    0
+#define IP_STATS                        0
+#define IPFRAG_STATS                    0
+#define ICMP_STATS                      0
+#define UDP_STATS                       0
+#define TCP_STATS                       0
+#define SYS_STATS                       0
 #define LWIP_PROVIDE_ERRNO              1
 
 #define MEM_LIBC_MALLOC                 0

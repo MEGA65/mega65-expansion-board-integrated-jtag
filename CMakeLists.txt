@@ -64,6 +64,7 @@ add_executable(pico_m65jtag
     src/bootsel_button.c
     src/clock.c
     src/clock_util.c
+    src/firmware_files.c
     src/main.c
     src/uart_cmd.c
     src/jtag_gpio.c

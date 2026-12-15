@@ -289,7 +289,14 @@ bool remote_http_firmware_update(char *err, size_t err_len)
     if (!firmware_update_available()) {
         return fail(err, err_len, "no pending firmware package", 0, 0);
     }
-    if (!remote_http_verify_firmware_package(M65_FIRMWARE_PACKAGE_PATH, err, err_len)) return false;
+    return remote_http_firmware_install_file(M65_FIRMWARE_PACKAGE_PATH, err, err_len);
+}
+
+bool remote_http_firmware_install_file(const char *path, char *err, size_t err_len)
+{
+    if (err && err_len) err[0] = 0;
+    if (!path || !path[0]) return fail(err, err_len, "no firmware file given", 0, 0);
+    if (!remote_http_verify_firmware_package(path, err, err_len)) return false;
 
     // Heap, not stack: the main stack is only 2 KB
     uf2_block_t *block = (uf2_block_t *)malloc(sizeof *block);
@@ -302,7 +309,7 @@ bool remote_http_firmware_update(char *err, size_t err_len)
 
     bool ok = false;
     storage_file_t f;
-    if (!storage_open(&f, M65_FIRMWARE_PACKAGE_PATH)) {
+    if (!storage_open(&f, path)) {
         fail(err, err_len, "cannot open the firmware package", 0, 0);
     } else {
         // A UF2 file is whole 512-byte blocks; a mirror package has the

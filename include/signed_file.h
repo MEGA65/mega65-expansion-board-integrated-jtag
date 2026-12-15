@@ -51,6 +51,16 @@ bool signed_file_receive_begin(signed_file_rx_t *rx,
                                const char *tmp_path,
                                uint32_t total_length,
                                m65_signed_file_type_t file_type);
+// As signed_file_receive_begin, but a firmware or theme file follows the
+// require_signatures policy instead of always needing a signature: used for
+// firmware the user uploads by hand. A signature that is present must still
+// verify, and is kept on SD so the install can check it again.
+bool signed_file_receive_begin_user(signed_file_rx_t *rx,
+                                    const remote_auth_config_t *cfg,
+                                    const char *final_path,
+                                    const char *tmp_path,
+                                    uint32_t total_length,
+                                    m65_signed_file_type_t file_type);
 bool signed_file_receive_write(signed_file_rx_t *rx, const uint8_t *data, size_t len);
 bool signed_file_receive_finish(signed_file_rx_t *rx);
 void signed_file_receive_abort(signed_file_rx_t *rx);

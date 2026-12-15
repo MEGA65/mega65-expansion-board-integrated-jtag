@@ -38,6 +38,9 @@ typedef struct {
     bool autofetch_enabled;
     bool require_write_grant;
     bool require_signatures;
+    // CYW43 WiFi power saving. Off by default: the board is mains powered,
+    // and the driver's power-save mode drops and delays incoming packets.
+    bool wifi_powersave;
     uint16_t http_port;
     uint32_t fetch_interval_hours;
     uint8_t fetch_board_rev;

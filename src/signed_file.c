@@ -283,12 +283,13 @@ m65_signed_file_type_t signed_file_type_from_path(const char *path)
     return M65_SIGNED_FILE_ANY;
 }
 
-bool signed_file_receive_begin(signed_file_rx_t *rx,
-                               const remote_auth_config_t *cfg,
-                               const char *final_path,
-                               const char *tmp_path,
-                               uint32_t total_length,
-                               m65_signed_file_type_t file_type)
+static bool receive_begin(signed_file_rx_t *rx,
+                          const remote_auth_config_t *cfg,
+                          const char *final_path,
+                          const char *tmp_path,
+                          uint32_t total_length,
+                          m65_signed_file_type_t file_type,
+                          bool preserved_needs_signature)
 {
     if (!rx || !cfg || !final_path || !tmp_path || total_length == 0) {
         set_err("invalid signed receive parameters");
@@ -302,7 +303,8 @@ bool signed_file_receive_begin(signed_file_rx_t *rx,
     rx->file_type = file_type;
     rx->preserve_transfer = file_type == M65_SIGNED_FILE_FIRMWARE ||
                             file_type == M65_SIGNED_FILE_THEME;
-    rx->require_signature = cfg->require_signatures || rx->preserve_transfer;
+    rx->require_signature = cfg->require_signatures ||
+                            (rx->preserve_transfer && preserved_needs_signature);
 
     bool candidate = total_length > M65_SIG_BLOCK_SIZE;
     rx->candidate_signature = candidate;
@@ -331,6 +333,26 @@ bool signed_file_receive_begin(signed_file_rx_t *rx,
 
     last_err[0] = 0;
     return true;
+}
+
+bool signed_file_receive_begin(signed_file_rx_t *rx,
+                               const remote_auth_config_t *cfg,
+                               const char *final_path,
+                               const char *tmp_path,
+                               uint32_t total_length,
+                               m65_signed_file_type_t file_type)
+{
+    return receive_begin(rx, cfg, final_path, tmp_path, total_length, file_type, true);
+}
+
+bool signed_file_receive_begin_user(signed_file_rx_t *rx,
+                                    const remote_auth_config_t *cfg,
+                                    const char *final_path,
+                                    const char *tmp_path,
+                                    uint32_t total_length,
+                                    m65_signed_file_type_t file_type)
+{
+    return receive_begin(rx, cfg, final_path, tmp_path, total_length, file_type, false);
 }
 
 bool signed_file_receive_write(signed_file_rx_t *rx, const uint8_t *data, size_t len)

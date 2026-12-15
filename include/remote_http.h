@@ -12,6 +12,11 @@ void remote_http_set_verbose(uint8_t level);
 uint8_t remote_http_verbose(void);
 bool remote_http_active(void);
 const char *remote_http_status(void);
+// One line of web-server and network-memory diagnostics for AT+HTTPSTAT?:
+// the connection state, upload progress, queued requests and lwIP pools.
+void remote_http_debug_status(char *out, size_t out_len);
+// Signal strength, channel and power-save setting, for AT+WIFI?.
+void remote_http_radio_status(char *out, size_t out_len);
 const char *remote_http_wifi_summary(void);
 const char *remote_http_wifi_diag(void);
 bool remote_http_wifi_probe_now(void);
@@ -30,6 +35,10 @@ bool firmware_update_available(void);
 // Checks the staged package and writes it to flash slot 1 with an install
 // record. Does not reboot; on success call remote_http_firmware_reboot().
 bool remote_http_firmware_update(char *err, size_t err_len);
+// As remote_http_firmware_update, for any UF2 file on the SD card (e.g. one
+// the user chose or uploaded in the web settings). Same checks: signature
+// policy, chip, layout, then stage to slot 1. Does not reboot.
+bool remote_http_firmware_install_file(const char *path, char *err, size_t err_len);
 // Restarts into the bootloader (which installs the update) after delay_ms.
 void remote_http_firmware_reboot(uint32_t delay_ms);
 // Random, non-zero, chosen at each power-up or restart (src/main.c). Reported

@@ -49,6 +49,31 @@
     '.settings-actions .settings-primary{border-color:#2fa35b;background:#13281b;color:#7ee2a2;font-weight:700}',
     '.settings-message{min-height:20px;margin-top:12px;color:#7ee2a2;font-size:13px}',
     '.settings-message.error{color:#ff8a8a}',
+    '.settings-section[hidden]{display:none}',
+    '.fw-running{font-family:Menlo,Consolas,monospace;font-size:15px;color:#f6f8fb;overflow-wrap:anywhere}',
+    '.fw-warning{margin:0 0 14px;padding:10px 12px;border:1px solid #8a6d1d;background:#2a2410;color:#ffd34d;font-size:13px}',
+    '.fw-list{width:100%;border-collapse:collapse;font-size:13px}',
+    '.fw-list td{padding:7px 6px;border-top:1px solid #273142;vertical-align:middle}',
+    '.fw-list td.fw-name{overflow-wrap:anywhere;color:#f6f8fb}',
+    '.fw-meta{display:block;margin-top:2px;color:#9fb0c3;font-size:12px}',
+    '.fw-list td.fw-actions{text-align:right;white-space:nowrap}',
+    '.fw-list button{padding:5px 10px;margin-left:6px;background:#0d1219;border:1px solid #31415a;color:#e8edf3;font:inherit;cursor:pointer}',
+    '.fw-list button:hover{border-color:#9fb0c3}',
+    '.fw-list button.fw-install{border-color:#2fa35b;color:#7ee2a2}',
+    '.fw-list button.fw-delete{color:#ff8a8a}',
+    '.fw-list button:disabled{opacity:.45;cursor:default}',
+    '.fw-empty{color:#9fb0c3;font-size:13px}',
+    '.fw-build{display:block;margin-top:2px;color:#9fb0c3;font-family:Menlo,Consolas,monospace;font-size:12px}',
+    '.fw-tag{display:inline-block;white-space:nowrap;margin-left:6px;padding:0 6px;border:1px solid #2fa35b;color:#7ee2a2;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:16px;vertical-align:1px}',
+    '.fw-confirm{margin-top:12px;padding:12px;border:1px solid #ffd34d;background:#1c1a10}',
+    '.fw-confirm p{margin:0 0 10px;font-size:13px;color:#e8edf3}',
+    '.fw-upload{display:flex;flex-wrap:wrap;gap:10px;align-items:center}',
+    '.fw-upload button{padding:8px 14px;border:1px solid #2fa35b;background:#13281b;color:#7ee2a2;font:inherit;font-weight:700;cursor:pointer}',
+    '.fw-upload button:disabled{opacity:.45;cursor:default}',
+    '.fw-upload input[type=file]{flex:1;min-width:180px;color:#9fb0c3;font:inherit;font-size:13px}',
+    '.fw-progress{width:100%;height:6px;margin-top:8px;background:#0d1219;border:1px solid #273142}',
+    '.fw-progress>div{height:100%;width:0;background:#2fa35b;transition:width .2s}',
+
     '@media (max-width:560px){.settings-body{flex-direction:column}.settings-menu{flex-direction:row}}'
   ].join('\n');
 
@@ -188,15 +213,16 @@
     var overlay = document.getElementById('settingsOverlay');
     if (overlay) return overlay;
 
-    var menuTime = el('button', { type: 'button', className: 'settings-menu-item active', text: 'DATE/TIME' });
-    var menu = el('nav', { className: 'settings-menu', 'aria-label': 'Settings sections' }, [menuTime]);
+    var menuTime = el('button', { type: 'button', className: 'settings-menu-item active', 'data-section': 'settingsTime', text: 'DATE/TIME' });
+    var menuFirmware = el('button', { type: 'button', className: 'settings-menu-item', 'data-section': 'settingsFirmware', text: 'FIRMWARE' });
+    var menu = el('nav', { className: 'settings-menu', 'aria-label': 'Settings sections' }, [menuTime, menuFirmware]);
 
     var syncSelect = el('select', { id: 'clockSync' });
     var ntpInput = el('input', { id: 'clockNtp', type: 'text', maxlength: '63', spellcheck: 'false', autocomplete: 'off', placeholder: 'pool.ntp.org' });
     var tzSelect = el('select', { id: 'clockTz' });
     var tzCustom = el('input', { id: 'clockTzCustom', type: 'text', maxlength: '63', spellcheck: 'false', autocomplete: 'off', placeholder: 'e.g. AEST-10AEDT,M10.1.0,M4.1.0/3', hidden: 'hidden' });
 
-    var section = el('section', { className: 'settings-section' }, [
+    var section = el('section', { className: 'settings-section', id: 'settingsTime' }, [
       el('h3', { text: 'Date/Time' }),
       el('div', { className: 'settings-field' }, [
         el('span', { className: 'settings-label', text: 'Pico time' }),
@@ -219,7 +245,7 @@
     var closeButton = el('button', { type: 'button', className: 'settings-close', id: 'settingsClose', 'aria-label': 'Close settings', text: '×' });
     var dialog = el('div', { className: 'settings-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'settingsTitle' }, [
       el('div', { className: 'settings-head' }, [el('h2', { id: 'settingsTitle', text: 'Settings' }), closeButton]),
-      el('div', { className: 'settings-body' }, [menu, section])
+      el('div', { className: 'settings-body' }, [menu, section, buildFirmwareSection()])
     ]);
     overlay = el('div', { className: 'settings-overlay', id: 'settingsOverlay', hidden: 'hidden' }, [dialog]);
     document.body.appendChild(overlay);
@@ -227,6 +253,8 @@
     overlay.addEventListener('click', function (event) {
       if (event.target === overlay) closeSettings();
     });
+    menuTime.addEventListener('click', function () { showSection('settingsTime'); });
+    menuFirmware.addEventListener('click', function () { showSection('settingsFirmware'); });
     closeButton.addEventListener('click', closeSettings);
     overlay.addEventListener('keydown', function (event) {
       if (event.key === 'Escape') {
@@ -365,10 +393,324 @@
       });
   }
 
+  // --- Firmware ----------------------------------------------------------
+  //
+  // Lists the .uf2 files on the SD card (top level, FIRMWARE/, DOWNLOADS/),
+  // uploads new ones into FIRMWARE/, and installs one: the Pico checks the
+  // file, stages it, restarts into its bootloader to install it, and this
+  // page reloads once the board answers with a new boot ID.
+
+  var fwInfo = null;
+  var fwBusy = false;
+
+  function setFwMessage(text, isError) {
+    var msg = document.getElementById('fwMessage');
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.className = 'settings-message' + (isError ? ' error' : '');
+  }
+
+  function sizeText(bytes) {
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(2) + ' MB';
+    return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+
+  function errorText(xhrOrText, fallback) {
+    var text = typeof xhrOrText === 'string' ? xhrOrText : (xhrOrText.responseText || '');
+    var lines = text.split('\n');
+    return lines[1] || lines[0] || fallback;
+  }
+
+  function buildFirmwareSection() {
+    var fileInput = el('input', { type: 'file', id: 'fwFile', accept: '.uf2' });
+    return el('section', { className: 'settings-section', id: 'settingsFirmware', hidden: 'hidden' }, [
+      el('h3', { text: 'Firmware' }),
+      el('div', { className: 'settings-field' }, [
+        el('span', { className: 'settings-label', text: 'Running' }),
+        el('div', { className: 'fw-running', id: 'fwRunning', text: '…' }),
+        el('div', { className: 'settings-detail', id: 'fwPolicy' })
+      ]),
+      el('div', { className: 'fw-warning', id: 'fwNoOta', hidden: 'hidden',
+        text: 'This firmware was installed without the bootloader, so it cannot update itself. ' +
+              'Install a -factory.uf2 file once with the Pico\'s BOOTSEL button; after that, updates work from here.' }),
+      el('div', { className: 'settings-field' }, [
+        el('span', { className: 'settings-label', text: 'Firmware files on the SD card' }),
+        el('div', { id: 'fwFiles', text: '…' }),
+        el('span', { className: 'settings-hint', text: 'Use the -factory.uf2 file from a build. The board checks a file before installing it, and keeps its current firmware if the file is not right.' })
+      ]),
+      el('div', { id: 'fwConfirm' }),
+      el('div', { className: 'settings-field' }, [
+        el('span', { className: 'settings-label', text: 'Upload a .uf2 from this computer (saved to FIRMWARE/)' }),
+        el('div', { className: 'fw-upload' }, [
+          fileInput,
+          el('button', { type: 'button', className: 'settings-primary', id: 'fwUpload', text: 'Upload' })
+        ]),
+        el('div', { className: 'fw-progress', id: 'fwProgress', hidden: 'hidden' }, [el('div', { id: 'fwProgressBar' })])
+      ]),
+      el('div', { className: 'settings-message', id: 'fwMessage', role: 'status', 'aria-live': 'polite' })
+    ]);
+  }
+
+  function showSection(id) {
+    var items = document.querySelectorAll('.settings-menu-item');
+    for (var i = 0; i < items.length; i++) {
+      var on = items[i].getAttribute('data-section') === id;
+      items[i].className = 'settings-menu-item' + (on ? ' active' : '');
+      var section = document.getElementById(items[i].getAttribute('data-section'));
+      if (section) section.hidden = !on;
+    }
+    if (id === 'settingsFirmware') loadFirmware();
+  }
+
+  function renderFirmware(info) {
+    fwInfo = info;
+    document.getElementById('fwRunning').textContent = info.version + ' build ' + info.build + ' (' + info.chip + ')';
+    var policy = info.signatures_required
+      ? 'Only files signed with a trusted key are accepted (' + info.trusted_keys + ' key' + (info.trusted_keys === 1 ? '' : 's') + ' loaded).'
+      : 'Unsigned files are accepted (require_signatures is off).';
+    if (info.write_grant_required && !info.write_grant_active) {
+      policy += ' Press the write-enable button before uploading or installing.';
+    }
+    document.getElementById('fwPolicy').textContent = policy;
+    document.getElementById('fwNoOta').hidden = !!info.ota;
+
+    var holder = document.getElementById('fwFiles');
+    holder.innerHTML = '';
+    if (!info.files.length) {
+      holder.appendChild(el('div', { className: 'fw-empty', text: 'No .uf2 files found in the top level, FIRMWARE/ or DOWNLOADS/. Upload one below.' }));
+    } else {
+      var table = el('table', { className: 'fw-list' });
+      for (var i = 0; i < info.files.length; i++) {
+        (function (f) {
+          var install = el('button', { type: 'button', className: 'fw-install', text: 'Install' });
+          install.disabled = !info.ota;
+          install.addEventListener('click', function () { confirmInstall(f.path); });
+          var actions = el('td', { className: 'fw-actions' }, [install]);
+          if (f.deletable) {
+            var del = el('button', { type: 'button', className: 'fw-delete', text: 'Delete' });
+            del.addEventListener('click', function () { deleteFirmware(f.path); });
+            actions.appendChild(del);
+          }
+          var buildLine = el('span', { className: 'fw-build', text: f.build ? 'build ' + f.build : 'build not found' });
+          if (f.running) buildLine.appendChild(el('span', { className: 'fw-tag', text: 'running now' }));
+          table.appendChild(el('tr', null, [
+            el('td', { className: 'fw-name' }, [
+              document.createTextNode(f.path),
+              buildLine,
+              el('span', { className: 'fw-meta', text: sizeText(f.size) + (f.modified_display ? ' · ' + f.modified_display : '') })
+            ]),
+            actions
+          ]));
+        })(info.files[i]);
+      }
+      holder.appendChild(table);
+      if (info.truncated) holder.appendChild(el('div', { className: 'fw-empty', text: 'More files exist than can be listed; tidy up FIRMWARE/ to see them all.' }));
+    }
+  }
+
+  function loadFirmware() {
+    if (fwBusy) return;
+    clockRequest('GET', '/settings/firmware')
+      .then(renderFirmware)
+      .catch(function (error) {
+        document.getElementById('fwFiles').textContent = '';
+        setFwMessage('Could not read the firmware list: ' + error.message, true);
+      });
+  }
+
+  function clearConfirm() {
+    var box = document.getElementById('fwConfirm');
+    if (box) box.innerHTML = '';
+  }
+
+  function confirmInstall(path) {
+    if (fwBusy) return;
+    setFwMessage('');
+    var chosen = fwInfo && fwInfo.files.filter(function (f) { return f.path === path; })[0];
+    var note = chosen && chosen.running ? ' This is the build already running, so it would reinstall the same firmware.' : '';
+    var box = document.getElementById('fwConfirm');
+    box.innerHTML = '';
+    var go = el('button', { type: 'button', className: 'settings-primary', text: 'Install and restart' });
+    var cancel = el('button', { type: 'button', text: 'Cancel' });
+    go.addEventListener('click', function () { installFirmware(path); });
+    cancel.addEventListener('click', clearConfirm);
+    box.appendChild(el('div', { className: 'fw-confirm' }, [
+      el('p', { text: 'Install ' + path + '? The board checks the file, then restarts to install it. ' +
+                      'Keep the power on until this page comes back (usually under a minute). ' +
+                      'Any core loading or file transfer in progress will be interrupted.' + note }),
+      el('div', { className: 'settings-actions' }, [go, cancel])
+    ]));
+    go.focus();
+  }
+
+  function sdStateBoot() {
+    return fetch('/sd-state', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (t) { var m = /(?:^|\s)boot=(\S+)/.exec(t); return m ? m[1] : null; })
+      .catch(function () { return null; });
+  }
+
+  function setFwControls(disabled) {
+    var buttons = document.querySelectorAll('#settingsFirmware button, #fwFile');
+    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = disabled;
+  }
+
+  function installFirmware(path) {
+    fwBusy = true;
+    setFwControls(true);
+    pauseClockRefresh(true);
+    setFwMessage('Checking ' + path + ' and writing it to flash… keep the power on.');
+    sdStateBoot().then(function (oldBoot) {
+      return fetch('/firmware/install?' + queryString({ path: path }), { method: 'PUT', cache: 'no-store' })
+        .then(function (r) {
+          return r.text().then(function (t) {
+            if (!r.ok) throw new Error(errorText(t, 'HTTP ' + r.status));
+            clearConfirm();
+            setFwMessage('Installing and restarting… keep the power on. This page reloads by itself.');
+            waitForRestart(oldBoot, Date.now());
+          });
+        });
+    }).catch(function (error) {
+      fwBusy = false;
+      setFwControls(false);
+      pauseClockRefresh(false);
+      if (fwInfo) renderFirmware(fwInfo);
+      clearConfirm();
+      setFwMessage('Not installed: ' + error.message + '. The current firmware is unchanged.', true);
+    });
+  }
+
+  function waitForRestart(oldBoot, started) {
+    setTimeout(function check() {
+      sdStateBoot().then(function (boot) {
+        if (boot && boot !== oldBoot) {
+          setFwMessage('Done: the board restarted. Reloading…');
+          location.reload();
+          return;
+        }
+        if (Date.now() - started > 180000) {
+          setFwMessage('The board has not come back after 3 minutes. Check its power and WiFi, then reload this page.', true);
+          return;
+        }
+        setTimeout(check, 2000);
+      });
+    }, 4000);
+  }
+
+  function uploadName(name) {
+    var clean = name.replace(/[^A-Za-z0-9._\-+() ]/g, '_').replace(/\.\.+/g, '.').replace(/^[. ]+/, '');
+    if (!/\.uf2$/i.test(clean)) clean += '.uf2';
+    if (clean.length > 64) clean = clean.slice(0, 60).replace(/[ .]+$/, '') + '.uf2';
+    return clean;
+  }
+
+  function pauseClockRefresh(paused) {
+    if (paused && clockTimer) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    } else if (!paused && !clockTimer && !document.getElementById('settingsOverlay').hidden) {
+      clockTimer = setInterval(refreshClock, 5000);
+    }
+  }
+
+  function uploadFirmware() {
+    if (fwBusy) return;
+    var input = document.getElementById('fwFile');
+    var file = input.files && input.files[0];
+    if (!file) {
+      setFwMessage('Choose a .uf2 file first.', true);
+      return;
+    }
+    if (!/\.uf2$/i.test(file.name)) {
+      setFwMessage('That is not a .uf2 file.', true);
+      return;
+    }
+    var name = uploadName(file.name);
+    var target = (fwInfo ? fwInfo.upload_dir : 'FIRMWARE') + '/' + name;
+    var replacing = fwInfo && fwInfo.files.some(function (f) { return f.path.toLowerCase() === target.toLowerCase(); });
+
+    fwBusy = true;
+    setFwControls(true);
+    pauseClockRefresh(true);
+    clearConfirm();
+    var progress = document.getElementById('fwProgress');
+    var bar = document.getElementById('fwProgressBar');
+    bar.style.width = '0';
+    setFwMessage('Checking the board is ready…');
+
+    function done(ok, message) {
+      fwBusy = false;
+      setFwControls(false);
+      pauseClockRefresh(false);
+      progress.hidden = true;
+      setFwMessage(message, !ok);
+      if (ok) input.value = '';
+      loadFirmware();
+    }
+
+    // Ask first: if the board refuses while the browser is still sending the
+    // file, the browser only sees the connection close, not the reason.
+    fetch('/firmware/upload?' + queryString({ name: name, check: '1' }), { method: 'PUT', cache: 'no-store' })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          if (!r.ok) throw new Error(errorText(t, 'HTTP ' + r.status));
+        });
+      })
+      .then(function () { sendFile(); })
+      .catch(function (error) { done(false, 'Upload not started: ' + error.message); });
+
+    function sendFile() {
+    progress.hidden = false;
+    setFwMessage((replacing ? 'Replacing ' : 'Uploading ') + target + '…');
+    var xhr = new XMLHttpRequest();
+    xhr.open('PUT', '/firmware/upload?' + queryString({ name: name }), true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) bar.style.width = Math.round(100 * e.loaded / e.total) + '%';
+    };
+    xhr.onload = function () {
+      if (xhr.status >= 200 && xhr.status < 300) done(true, 'Uploaded ' + target + '. Choose Install next to it to update.');
+      else done(false, 'Upload failed: ' + errorText(xhr, 'HTTP ' + xhr.status));
+    };
+    xhr.onerror = function () {
+      done(false, 'Upload failed: the connection to the board was lost part-way. Check WiFi and try again.');
+    };
+    xhr.send(file);
+    }
+  }
+
+  function deleteFirmware(path) {
+    if (fwBusy) return;
+    clearConfirm();
+    setFwMessage('Deleting ' + path + '…');
+    clockRequest('PUT', '/firmware/delete', { path: path })
+      .then(function (info) {
+        renderFirmware(info);
+        setFwMessage('Deleted ' + path + '.');
+      })
+      .catch(function (error) {
+        setFwMessage('Not deleted: ' + error.message, true);
+      });
+  }
+
+  var savedBusy = false;
+
   function openSettings() {
     var overlay = ensureSettingsDialog();
     overlay.hidden = false;
+    // The page reloads itself when the SD card changes (an upload, a delete,
+    // a fetched core); hold that off while the dialog is open. It catches up
+    // when the dialog closes.
+    savedBusy = !!window.m65Busy;
+    window.m65Busy = true;
     loadClockSettings();
+    var fw = document.getElementById('settingsFirmware');
+    if (fw && !fw.hidden) loadFirmware();
+    var upload = document.getElementById('fwUpload');
+    if (upload && !upload.m65Bound) {
+      upload.m65Bound = true;
+      upload.addEventListener('click', uploadFirmware);
+    }
     if (clockTimer) clearInterval(clockTimer);
     clockTimer = setInterval(refreshClock, 5000);
     var close = document.getElementById('settingsClose');
@@ -376,6 +718,12 @@
   }
 
   function closeSettings() {
+    if (fwBusy) {
+      setFwMessage('Please wait: an upload or install is in progress.', true);
+      return;
+    }
+    window.m65Busy = savedBusy;
+    clearConfirm();
     var overlay = document.getElementById('settingsOverlay');
     if (overlay) overlay.hidden = true;
     if (clockTimer) {

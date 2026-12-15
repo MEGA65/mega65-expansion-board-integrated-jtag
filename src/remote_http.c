@@ -18,7 +18,10 @@
 #include "uart_cmd.h"
 #include "write_gate.h"
 #include "clock.h"
+#include "lwip/stats.h"
+#include "lwip/memp.h"
 #include "settings_js.h"
+#include "firmware_files.h"
 #include "www_assets.h"
 
 #include "mbedtls/sha256.h"
@@ -120,6 +123,8 @@ const char *remote_http_status(void) { return "wifi=not-supported"; }
 const char *remote_http_wifi_summary(void) { return "NO HARDWARE"; }
 const char *remote_http_wifi_diag(void) { return "supported=0 board=" M65_PICO_BOARD_NAME; }
 bool remote_http_wifi_probe_now(void) { return false; }
+void remote_http_debug_status(char *out, size_t out_len) { if (out && out_len) snprintf(out, out_len, "http=unsupported"); }
+void remote_http_radio_status(char *out, size_t out_len) { if (out && out_len) snprintf(out, out_len, "wifi=unsupported"); }
 bool remote_http_download_start(const char *url, int slot, char *dest, size_t dest_len, char *err, size_t err_len)
 {
     (void)url;
@@ -159,6 +164,11 @@ bool remote_http_firmware_update(char *err, size_t err_len)
 {
     if (err && err_len) snprintf(err, err_len, "wifi/SD firmware update support is not built");
     return false;
+}
+bool remote_http_firmware_install_file(const char *path, char *err, size_t err_len)
+{
+    (void)path;
+    return remote_http_firmware_update(err, err_len);
 }
 void remote_http_firmware_reboot(uint32_t delay_ms) { (void)delay_ms; }
 bool remote_http_verify_firmware_package(const char *path, char *err, size_t err_len)
@@ -432,6 +442,8 @@ static char autofetch_pending_name[48];
 static char autofetch_status_buf[512] = "autofetch=idle";
 static char pending_firmware_version[48];
 static char pending_firmware_build[64];
+// pending_firmware_build was read from the UF2, not a .info file.
+static bool pending_build_from_uf2;
 static char pending_firmware_source[224];
 static bool pending_firmware_seen;
 static char pending_theme_name[48];
@@ -1620,6 +1632,7 @@ static void record_firmware_candidate(const manifest_entry_t *entry)
     if (!entry) return;
     snprintf(pending_firmware_version, sizeof pending_firmware_version, "%s", entry->version);
     snprintf(pending_firmware_build, sizeof pending_firmware_build, "%s", entry->build);
+    pending_build_from_uf2 = false;
     snprintf(pending_firmware_source, sizeof pending_firmware_source, "%s", entry->rel);
     pending_firmware_seen = true;
 
@@ -1714,6 +1727,7 @@ static void clear_pending_firmware_candidate(void)
     pending_firmware_build[0] = 0;
     pending_firmware_source[0] = 0;
     pending_firmware_seen = false;
+    pending_build_from_uf2 = false;
 }
 
 static bool pending_firmware_version_is_current(void)
@@ -1755,6 +1769,16 @@ bool firmware_update_available(void)
                                pending_firmware_build, sizeof pending_firmware_build, "build",
                                pending_firmware_source, sizeof pending_firmware_source);
         pending_firmware_seen = pending_firmware_version[0] || pending_firmware_build[0] || pending_firmware_source[0];
+    }
+    if (!pending_firmware_build[0] || pending_build_from_uf2) {
+        // No .info from a mirror fetch (e.g. the file was copied there by
+        // hand): read the build from the UF2 itself, so a copy of the
+        // running firmware is not offered as an update. Re-read each time
+        // (cached by size) in case the file was replaced.
+        char build[M65_BUILD_MARKER_MAX];
+        pending_build_from_uf2 = firmware_uf2_build(M65_FIRMWARE_PACKAGE_PATH, build, sizeof build);
+        snprintf(pending_firmware_build, sizeof pending_firmware_build, "%s",
+                 pending_build_from_uf2 ? build : "");
     }
     if (pending_firmware_build[0]) return firmware_build_is_newer(pending_firmware_build, M65_BUILD_MARKER);
     if (pending_firmware_version[0]) return !pending_firmware_version_is_current();
@@ -3534,6 +3558,223 @@ static err_t handle_clock_request(http_conn_t *c, const char *target_path, bool 
     return send_error(c, 405, "Method Not Allowed", "use GET to read or PUT to change");
 }
 
+// --- Firmware from the SD card (Settings -> FIRMWARE) --------------------
+//
+//   GET /settings/firmware              running version, policy and the
+//                                       installable .uf2 files (JSON)
+//   PUT /firmware/upload?name=NAME.uf2  body = the file; stored as
+//                                       FIRMWARE/NAME.uf2. With check=1 and
+//                                       no body it only answers whether an
+//                                       upload would be accepted, because a
+//                                       browser still sending a body cannot
+//                                       read an early refusal.
+//   PUT /firmware/install?path=PATH     check, stage and restart into the
+//                                       bootloader to install
+//   PUT /firmware/delete?path=FIRMWARE/NAME.uf2 (or DOWNLOADS/NAME.uf2)
+//
+// Uploads and installs follow require_signatures: unsigned files are
+// accepted only when signatures are not required, and a signature that is
+// present must verify. All three changes need the write grant (if required).
+
+static size_t json_put_string(char *out, size_t cap, size_t len, const char *s)
+{
+    if (len >= cap) return len;
+    out[len++] = '"';
+    for (const char *p = s ? s : ""; *p && len + 7 < cap; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (ch == '"' || ch == '\\') {
+            out[len++] = '\\';
+            out[len++] = (char)ch;
+        } else if (ch < 0x20) {
+            len += (size_t)snprintf(out + len, cap - len, "\\u%04x", ch);
+        } else {
+            out[len++] = (char)ch;
+        }
+    }
+    if (len < cap) out[len++] = '"';
+    if (len < cap) out[len] = 0;
+    return len;
+}
+
+typedef struct {
+    char *buf;
+    size_t cap;
+    size_t len;
+    unsigned count;
+    bool full;
+} fw_list_json_t;
+
+#define FW_LIST_MAX 32u
+
+static bool fw_list_json_entry(const char *path, uint32_t size,
+                               const storage_timestamp_t *modified, void *ctx)
+{
+    fw_list_json_t *j = (fw_list_json_t *)ctx;
+    if (j->count >= FW_LIST_MAX || j->len + 256u >= j->cap) {
+        j->full = true;
+        return false;
+    }
+    char iso[24] = "", display[32] = "";
+    if (modified && modified->valid) {
+        snprintf(iso, sizeof iso, "%04u-%02u-%02u %02u:%02u",
+                 (unsigned)modified->year, (unsigned)modified->month, (unsigned)modified->day,
+                 (unsigned)modified->hour, (unsigned)modified->minute);
+        char date[16];
+        clock_format_date_fields(clock_zone_date_format(clock_timezone()),
+                                 modified->year, modified->month, modified->day, date, sizeof date);
+        snprintf(display, sizeof display, "%s %02u:%02u", date,
+                 (unsigned)modified->hour, (unsigned)modified->minute);
+    }
+    j->len += (size_t)snprintf(j->buf + j->len, j->cap - j->len, "%s{\"path\":", j->count ? "," : "");
+    j->len = json_put_string(j->buf, j->cap, j->len, path);
+    char build[M65_BUILD_MARKER_MAX];
+    bool have_build = firmware_uf2_build(path, build, sizeof build);
+    j->len += (size_t)snprintf(j->buf + j->len, j->cap - j->len,
+                               ",\"size\":%lu,\"modified\":\"%s\",\"modified_display\":\"%s\","
+                               "\"build\":\"%s\",\"running\":%s,\"deletable\":%s}",
+                               (unsigned long)size, iso, display,
+                               have_build ? build : "",
+                               (have_build && strcmp(build, M65_BUILD_MARKER) == 0) ? "true" : "false",
+                               firmware_delete_path_ok(path) ? "true" : "false");
+    j->count++;
+    return true;
+}
+
+static err_t send_firmware_info(http_conn_t *c, const char *result)
+{
+    static char body[8192];   // static: too big for the 2 KB stack
+    fw_list_json_t j = { .buf = body, .cap = sizeof body };
+#ifdef M65_BOOTLOADER_APP
+    const bool ota = true;
+#else
+    const bool ota = false;
+#endif
+#if PICO_RP2040
+    const char *chip = "RP2040";
+#else
+    const char *chip = "RP2350";
+#endif
+    j.len = (size_t)snprintf(body, sizeof body, "{");
+    if (result) {
+        j.len += (size_t)snprintf(body + j.len, sizeof body - j.len, "\"result\":");
+        j.len = json_put_string(body, sizeof body, j.len, result);
+        j.len += (size_t)snprintf(body + j.len, sizeof body - j.len, ",");
+    }
+    j.len += (size_t)snprintf(body + j.len, sizeof body - j.len,
+                              "\"version\":\"%s\",\"build\":\"%s\",\"chip\":\"%s\",\"ota\":%s,"
+                              "\"signatures_required\":%s,\"trusted_keys\":%lu,"
+                              "\"write_grant_required\":%s,\"write_grant_active\":%s,"
+                              "\"upload_dir\":\"%s\",\"files\":[",
+                              M65_FIRMWARE_VERSION, M65_BUILD_MARKER, chip, ota ? "true" : "false",
+                              http_cfg.require_signatures ? "true" : "false",
+                              (unsigned long)http_cfg.trusted_key_count,
+                              http_cfg.require_write_grant ? "true" : "false",
+                              check_write_grant() ? "true" : "false",
+                              M65_FIRMWARE_UPLOAD_DIR);
+    firmware_files_list(fw_list_json_entry, &j);
+    if (j.len + 32u >= sizeof body) return send_error(c, 500, "Internal Server Error", "firmware list too large");
+    j.len += (size_t)snprintf(body + j.len, sizeof body - j.len, "],\"truncated\":%s}",
+                              j.full ? "true" : "false");
+    return send_response(c, 200, "OK", "application/json", body);
+}
+
+static err_t begin_firmware_upload(http_conn_t *c)
+{
+    if (!check_write_grant()) return send_error(c, 423, "Locked", "write grant is not active");
+    char name[M65_FIRMWARE_NAME_MAX + 8u];
+    if (!parse_query_value(c->target, "name", name, sizeof name) || !firmware_upload_name_ok(name)) {
+        return send_error(c, 400, "Bad Request",
+                          "name must be a .uf2 file name of up to 64 letters, digits, spaces or ._-+()");
+    }
+    char check[4];
+    if (parse_query_value(c->target, "check", check, sizeof check) && strcmp(check, "1") == 0) {
+        if (!storage_mkdir(M65_FIRMWARE_UPLOAD_DIR)) {
+            return send_error(c, 500, "Internal Server Error", storage_last_error());
+        }
+        return send_response(c, 200, "OK", "application/json", "{\"result\":\"ready\"}");
+    }
+    if (c->content_length == 0) return send_error(c, 411, "Length Required", "Content-Length must be non-zero");
+    if (c->content_length > 16u * 1024u * 1024u) return send_error(c, 413, "Payload Too Large", "firmware files are under 16 MB");
+    if (!storage_mkdir(M65_FIRMWARE_UPLOAD_DIR)) {
+        return send_error(c, 500, "Internal Server Error", storage_last_error());
+    }
+    snprintf(c->path, sizeof c->path, "%s/%s", M65_FIRMWARE_UPLOAD_DIR, name);
+    snprintf(c->tmp_path, sizeof c->tmp_path, "%s.partial", c->path);
+    storage_delete(c->tmp_path);
+    if (!signed_file_receive_begin_user(&c->signed_rx, &http_cfg, c->path, c->tmp_path,
+                                        c->content_length, M65_SIGNED_FILE_FIRMWARE)) {
+        storage_delete(c->tmp_path);
+        return send_error(c, 400, "Bad Request", signed_file_last_error());
+    }
+    c->put_op = HTTP_PUT_FILE;
+    c->state = HTTP_RECV_BODY;
+    return ERR_OK;
+}
+
+static err_t send_firmware_install(http_conn_t *c)
+{
+    if (!check_write_grant()) return send_error(c, 423, "Locked", "write grant is not active");
+    char arg[160], path[160];
+    if (!parse_query_value(c->target, "path", arg, sizeof arg) ||
+        !firmware_path_normalise(arg, firmware_install_path_ok, path, sizeof path)) {
+        return send_error(c, 400, "Bad Request", "path must be a .uf2 file in the top level, FIRMWARE/ or DOWNLOADS/");
+    }
+    if (!firmware_file_exists(path)) return send_error(c, 404, "Not Found", "that firmware file is not on the SD card");
+    char err[160];
+    if (!remote_http_firmware_install_file(path, err, sizeof err)) {
+        return send_error(c, 422, "Unprocessable Entity", err[0] ? err : "firmware install failed");
+    }
+    // Staged and verified: reply first, then restart into the bootloader.
+    err_t ret = send_response(c, 200, "OK", "application/json",
+                              "{\"result\":\"staged\",\"restarting\":true}");
+    remote_http_firmware_reboot(1500);
+    return ret;
+}
+
+static err_t send_firmware_delete(http_conn_t *c)
+{
+    if (!check_write_grant()) return send_error(c, 423, "Locked", "write grant is not active");
+    char arg[160], path[160];
+    if (!parse_query_value(c->target, "path", arg, sizeof arg) ||
+        !firmware_path_normalise(arg, firmware_delete_path_ok, path, sizeof path)) {
+        return send_error(c, 400, "Bad Request", "only .uf2 files in FIRMWARE/ or DOWNLOADS/ can be deleted here");
+    }
+    if (!storage_delete(path)) return send_error(c, 500, "Internal Server Error", storage_last_error());
+    if (ci_equal(path, M65_FIRMWARE_PACKAGE_PATH)) {
+        // The mirror's package: drop its .info too, so nothing stale remains.
+        storage_delete(M65_FIRMWARE_INFO_PATH);
+        clear_pending_firmware_candidate();
+    }
+    return send_firmware_info(c, "deleted");
+}
+
+static err_t handle_firmware_request(http_conn_t *c, const char *target_path, bool *handled)
+{
+    *handled = true;
+    bool get = ci_equal(c->method, "GET");
+    bool put = ci_equal(c->method, "PUT");
+    bool info = ci_equal(target_path, "/settings/firmware");
+    bool upload = ci_equal(target_path, "/firmware/upload");
+    bool install = ci_equal(target_path, "/firmware/install");
+    bool remove = ci_equal(target_path, "/firmware/delete");
+    if (!info && !upload && !install && !remove) {
+        *handled = false;
+        return ERR_OK;
+    }
+    if (!check_perm(c, REMOTE_AUTH_FILES)) {
+        return send_error(c, 403, "Forbidden", "firmware changes are not authorised from this address");
+    }
+    if (info) {
+        if (get) return send_firmware_info(c, NULL);
+        return send_error(c, 405, "Method Not Allowed", "use GET");
+    }
+    if (!put) return send_error(c, 405, "Method Not Allowed", "use PUT");
+    if (autofetch_web_busy()) return send_error(c, 423, "Locked", "busy fetching cores; try again shortly");
+    if (upload) return begin_firmware_upload(c);
+    if (install) return send_firmware_install(c);
+    return send_firmware_delete(c);
+}
+
 static err_t handle_clock_request_checked(http_conn_t *c, const char *target_path, bool *handled)
 {
     *handled = false;
@@ -3620,6 +3861,8 @@ static err_t parse_headers(http_conn_t *c)
         bool handled = false;
         err_t clock_err = handle_clock_request_checked(c, target_path, &handled);
         if (handled) return clock_err;
+        err_t fw_err = handle_firmware_request(c, target_path, &handled);
+        if (handled) return fw_err;
     }
 
     if (ci_equal(c->method, "GET") && ci_equal(target_path, "/sd-state")) {
@@ -6054,6 +6297,14 @@ static const char *wifi_link_name(int status)
     }
 }
 
+// Power saving off unless wifi_powersave=1 in mega65-jtag.cfg. The driver
+// default (CYW43_PERFORMANCE_PM) sleeps between beacons, which shows up as
+// dropped and delayed pings and the board vanishing from the network.
+static void wifi_apply_power_mode(void)
+{
+    cyw43_wifi_pm(&cyw43_state, http_cfg.wifi_powersave ? CYW43_PERFORMANCE_PM : CYW43_NONE_PM);
+}
+
 static void remote_http_finish_wifi_join(void)
 {
     if (!listen_http(http_cfg.http_port)) {
@@ -6066,6 +6317,7 @@ static void remote_http_finish_wifi_join(void)
     char ip_text[24];
     remote_auth_format_ipv4(ip, ip_text, sizeof ip_text);
     snprintf(http_status_buf, sizeof http_status_buf, "wifi=up ip=%s port=%u", ip_text, (unsigned)http_cfg.http_port);
+    wifi_apply_power_mode();   // again after joining: the driver may reset it
     http_is_active = true;
     wifi_assoc_state = WIFI_ASSOC_HTTP_ACTIVE;
     wifi_noip_timer_active = false;
@@ -6268,6 +6520,7 @@ void remote_http_init(void)
     watchdog_enable(M65_WIFI_HW_PROBE_WATCHDOG_MS, false);
 
     cyw43_arch_enable_sta_mode();
+    wifi_apply_power_mode();
     if (!http_cfg.dhcp) configure_static_ip();
 
     watchdog_hw->scratch[1] = WIFI_HW_STAGE_JOIN;
@@ -6362,6 +6615,78 @@ const char *remote_http_wifi_diag(void)
     return wifi_diag_buf;
 }
 
+static const char *http_state_name(http_state_t st)
+{
+    switch (st) {
+    case HTTP_RECV_HEADERS: return "headers";
+    case HTTP_RECV_BODY: return "body";
+    case HTTP_SEND_FILE: return "send-file";
+    case HTTP_SEND_BUFFER: return "send-buffer";
+    case HTTP_CLOSING: return "closing";
+    case HTTP_CLOSED: return "closed";
+    default: return "?";
+    }
+}
+
+void remote_http_debug_status(char *out, size_t out_len)
+{
+    if (!out || !out_len) return;
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    unsigned parked = 0;
+    uint32_t oldest = 0;
+    for (unsigned i = 0; i < HTTP_PARK_SLOTS; i++) {
+        if (!http_park[i].pcb) continue;
+        parked++;
+        uint32_t age = now - http_park[i].since_ms;
+        if (age > oldest) oldest = age;
+    }
+    char target[48];
+    snprintf(target, sizeof target, "%s", http_conn.in_use ? http_conn.target : "-");
+    for (char *p = target; *p; p++) if (*p == ' ' || *p == '"') *p = '_';
+    int n = snprintf(out, out_len,
+                     "active=%d conn=%s state=%s method=%s target=%s body=%lu/%lu parked=%u oldest_ms=%lu",
+                     http_is_active ? 1 : 0, http_conn.in_use ? "busy" : "free",
+                     http_state_name(http_conn.state), http_conn.in_use ? http_conn.method : "-", target,
+                     (unsigned long)http_conn.body_done, (unsigned long)http_conn.content_length,
+                     parked, (unsigned long)oldest);
+#if LWIP_STATS && MEMP_STATS
+    if (n > 0 && (size_t)n < out_len) {
+        const struct stats_mem *pool = lwip_stats.memp[MEMP_PBUF_POOL];
+        const struct stats_mem *pcb = lwip_stats.memp[MEMP_TCP_PCB];
+        const struct stats_mem *seg = lwip_stats.memp[MEMP_TCP_SEG];
+        snprintf(out + n, out_len - (size_t)n,
+                 " pbuf_pool=%u/%u max=%u err=%u tcp_pcb=%u/%u tcp_seg=%u/%u seg_err=%u heap=%u/%u heap_err=%u",
+                 (unsigned)pool->used, (unsigned)pool->avail, (unsigned)pool->max, (unsigned)pool->err,
+                 (unsigned)pcb->used, (unsigned)pcb->avail,
+                 (unsigned)seg->used, (unsigned)seg->avail, (unsigned)seg->err,
+                 (unsigned)lwip_stats.mem.used, (unsigned)lwip_stats.mem.avail, (unsigned)lwip_stats.mem.err);
+    }
+#else
+    (void)n;
+#endif
+}
+
+void remote_http_radio_status(char *out, size_t out_len)
+{
+    if (!out || !out_len) return;
+    int32_t rssi = 0;
+    bool have = cyw43_is_ready && http_is_active && cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0;
+    uint8_t ch = 0;
+    if (have) {
+        uint32_t c[3] = { 0, 0, 0 };   // hw, target and scan channel
+        if (cyw43_ioctl(&cyw43_state, CYW43_IOCTL_GET_CHANNEL, sizeof c, (uint8_t *)c, CYW43_ITF_STA) == 0) {
+            ch = (uint8_t)c[0];
+        }
+    }
+    if (have) {
+        const char *q = rssi >= -60 ? "good" : rssi >= -70 ? "fair" : rssi >= -80 ? "weak" : "very-weak";
+        snprintf(out, out_len, "rssi=%ld signal=%s channel=%u powersave=%s",
+                 (long)rssi, q, (unsigned)ch, http_cfg.wifi_powersave ? "on" : "off");
+    } else {
+        snprintf(out, out_len, "rssi=unknown powersave=%s", http_cfg.wifi_powersave ? "on" : "off");
+    }
+}
+
 bool remote_http_wifi_probe_now(void)
 {
     if (cyw43_is_ready) {
@@ -6381,6 +6706,14 @@ bool remote_http_wifi_probe_now(void)
 bool remote_http_firmware_update(char *err, size_t err_len)
 {
     if (err && err_len) snprintf(err, err_len, "OTA firmware updates require M65_BOOTLOADER_APP");
+    return false;
+}
+bool remote_http_firmware_install_file(const char *path, char *err, size_t err_len)
+{
+    (void)path;
+    if (err && err_len) {
+        snprintf(err, err_len, "this firmware has no bootloader; install the factory UF2 once with BOOTSEL");
+    }
     return false;
 }
 void remote_http_firmware_reboot(uint32_t delay_ms) { (void)delay_ms; }

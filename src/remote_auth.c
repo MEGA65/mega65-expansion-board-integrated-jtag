@@ -297,6 +297,9 @@ static bool parse_global(remote_auth_config_t *cfg, char *line)
         cfg->http_port = (uint16_t)port;
         return true;
     }
+    if (ci_equal(key, "wifi_powersave") || ci_equal(key, "wifi_power_save")) {
+        return parse_bool_value(value, &cfg->wifi_powersave);
+    }
     if (ci_equal(key, "require_write_grant") ||
         ci_equal(key, "write_grant_required") ||
         ci_equal(key, "write_grant")) {
