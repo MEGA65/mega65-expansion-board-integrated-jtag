@@ -21,6 +21,17 @@
 #define LWIP_NETIF_HOSTNAME             1
 #define LWIP_NETIF_STATUS_CALLBACK      1
 #define LWIP_NETIF_LINK_CALLBACK        1
+#define LWIP_NETIF_EXT_STATUS_CALLBACK  1
+
+// mDNS responder (<hostname>.local + DNS-SD), see src/net_name.c. It needs
+// IGMP for the 224.0.0.251 group, one netif client-data slot, and the ext
+// status callback to re-probe/announce after each Wi-Fi rejoin or new lease.
+#define LWIP_IGMP                       1
+#define LWIP_MDNS_RESPONDER             1
+#define LWIP_NUM_NETIF_CLIENT_DATA      1
+#define MDNS_MAX_SERVICES               2
+#define MDNS_RESP_USENETIF_EXTCALLBACK  1
+#define LWIP_MDNS_SEARCH                0
 #define LWIP_NETIF_TX_SINGLE_PBUF       1
 #define LWIP_STATS                      0
 #define LWIP_PROVIDE_ERRNO              1
@@ -47,9 +58,11 @@
 // retransmission sooner on our local-control LAN use case.
 #define LWIP_TCP_RTO_TIME               1000
 
-// SNTP client for the Pico's wall clock (src/clock.c). One extra lwIP
-// timeout is needed for its poll timer.
-#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1)
+// SNTP client for the Pico's wall clock (src/clock.c).
+// The default timeout pool covers lwIP's core timers only: add one for the
+// SNTP poll timer and eight for mDNS (probe/announce and delayed responses,
+// see src/net_name.c).
+#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 1 + 8)
 #define SNTP_SERVER_DNS                 1
 #define SNTP_STARTUP_DELAY              0
 #define SNTP_UPDATE_DELAY               3600000

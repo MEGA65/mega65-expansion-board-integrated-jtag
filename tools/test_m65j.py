@@ -327,5 +327,66 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(m65j.check_signed_bytes(path.read_bytes(), path, trusted)[0], "blessed")
 
 
+def dns_name(name):
+    return b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+
+
+def dns_rr(name, rtype, rdata, rclass=0x8001, ttl=120):
+    return name + struct.pack(">2HIH", rtype, rclass, ttl, len(rdata)) + rdata
+
+
+def mdns_reply(instance="mega65-bench", port=80, identity="r6:bench", ip=(192, 168, 1, 50)):
+    service = dns_name("_m65jtag._tcp.local")
+    full = bytes([len(instance)]) + instance.encode() + service
+    host = dns_name(f"{instance}.local")
+    txt = b"".join(bytes([len(t)]) + t.encode() for t in ("path=/", f"identity={identity}"))
+    answers = [dns_rr(service, 12, full)]
+    additional = [
+        dns_rr(full, 33, struct.pack(">3H", 0, 0, port) + host),
+        dns_rr(full, 16, txt),
+        dns_rr(host, 1, bytes(ip)),
+    ]
+    header = struct.pack(">6H", 0, 0x8400, 0, len(answers), 0, len(additional))
+    return header + b"".join(answers + additional)
+
+
+class MdnsTests(unittest.TestCase):
+    def test_query_packet_asks_ptr_with_unicast_bit(self):
+        pkt = m65j._mdns_query_packet(m65j.MDNS_SERVICE)
+        self.assertEqual(pkt[:12], struct.pack(">6H", 0, 0, 1, 0, 0, 0))
+        self.assertEqual(pkt[12:-4], dns_name("_m65jtag._tcp.local"))
+        self.assertEqual(struct.unpack(">2H", pkt[-4:]), (12, 0x8001))
+
+    def test_parse_reply(self):
+        services = m65j._mdns_parse_response(mdns_reply(port=8080))
+        entry = services["mega65-bench._m65jtag._tcp.local"]
+        self.assertEqual(entry["port"], 8080)
+        self.assertEqual(entry["host"], "mega65-bench.local")
+        self.assertEqual(entry["txt"]["identity"], "r6:bench")
+        self.assertEqual(entry["addrs"], ["192.168.1.50"])
+
+    def test_compressed_names(self):
+        buf = b"\0" * 12 + dns_name("a.local") + b"\x01b\xc0\x0c"
+        self.assertEqual(m65j._dns_read_name(buf, 12), ("a.local", 21))
+        self.assertEqual(m65j._dns_read_name(buf, 21), ("b.a.local", 25))
+        with self.assertRaises(ValueError):
+            m65j._dns_read_name(b"\0" * 12 + b"\xc0\x0c", 12)
+
+    def test_queries_are_ignored(self):
+        self.assertEqual(m65j._mdns_parse_response(m65j._mdns_query_packet(m65j.MDNS_SERVICE)), {})
+
+    def test_mdns_match_skips_subnet_scan(self):
+        found = {"kind": "web", "url": "http://192.168.1.50", "device": "http://192.168.1.50",
+                 "identity": "r6:bench", "board": "r6", "name": "bench"}
+        with patch.object(m65j, "discover_mdns_machines", return_value=[found]), \
+             patch.object(m65j, "scan_web_machines", return_value=[]) as scan:
+            self.assertEqual(m65j.discover_web_machines("bench"), [found])
+            scan.assert_not_called()
+            self.assertEqual(m65j.discover_web_machines("other"), [])
+            scan.assert_called_once_with("other")
+            m65j.discover_web_machines()
+            self.assertEqual(scan.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

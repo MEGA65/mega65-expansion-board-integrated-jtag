@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -870,7 +871,145 @@ def probe_http_identity(host, timeout=0.25):
     }
 
 
-def discover_web_machines(match_name=None):
+MDNS_GROUP = ("224.0.0.251", 5353)
+MDNS_SERVICE = "_m65jtag._tcp.local"
+
+
+def _dns_read_name(buf, off):
+    labels = []
+    end = None
+    for _ in range(64):
+        if off >= len(buf):
+            raise ValueError("truncated name")
+        length = buf[off]
+        if length & 0xC0 == 0xC0:
+            if off + 1 >= len(buf):
+                raise ValueError("truncated pointer")
+            if end is None:
+                end = off + 2
+            off = ((length & 0x3F) << 8) | buf[off + 1]
+            continue
+        off += 1
+        if length == 0:
+            return ".".join(labels), (end if end is not None else off)
+        labels.append(buf[off:off + length].decode("utf-8", "replace"))
+        off += length
+    raise ValueError("name loop")
+
+
+def _mdns_query_packet(name, qtype=12):
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".")) + b"\0"
+    # Ask for a unicast reply (QU bit); sent from an ephemeral port it is a
+    # legacy unicast query, so responders answer straight back to us.
+    return struct.pack(">6H", 0, 0, 1, 0, 0, 0) + qname + struct.pack(">2H", qtype, 0x8001)
+
+
+def _mdns_parse_response(buf):
+    """Return {instance: {"port", "host", "txt", "addrs"}} from one mDNS reply."""
+    _id, flags, qd, an, ns, ar = struct.unpack_from(">6H", buf, 0)
+    if not flags & 0x8000:
+        return {}
+    off = 12
+    for _ in range(qd):
+        _, off = _dns_read_name(buf, off)
+        off += 4
+    services = {}
+    host_addrs = {}
+    for _ in range(an + ns + ar):
+        name, off = _dns_read_name(buf, off)
+        rtype, _rclass, _ttl, rdlen = struct.unpack_from(">2HIH", buf, off)
+        off += 10
+        rdata_off = off
+        off += rdlen
+        lname = name.lower()
+        if rtype == 12 and lname == MDNS_SERVICE:  # PTR -> instance
+            instance, _ = _dns_read_name(buf, rdata_off)
+            services.setdefault(instance.lower(), {})
+        elif rtype == 33 and lname.endswith("." + MDNS_SERVICE):  # SRV
+            _prio, _weight, port = struct.unpack_from(">3H", buf, rdata_off)
+            target, _ = _dns_read_name(buf, rdata_off + 6)
+            entry = services.setdefault(lname, {})
+            entry["port"] = port
+            entry["host"] = target.lower()
+        elif rtype == 16 and lname.endswith("." + MDNS_SERVICE):  # TXT
+            txt = {}
+            pos = rdata_off
+            while pos < rdata_off + rdlen:
+                length = buf[pos]
+                item = buf[pos + 1:pos + 1 + length].decode("utf-8", "replace")
+                pos += 1 + length
+                if "=" in item:
+                    key, value = item.split("=", 1)
+                    txt[key.lower()] = value
+            services.setdefault(lname, {})["txt"] = txt
+        elif rtype == 1 and rdlen == 4:  # A
+            host_addrs.setdefault(lname, []).append(socket.inet_ntoa(buf[rdata_off:rdata_off + 4]))
+    for entry in services.values():
+        entry["addrs"] = host_addrs.get(entry.get("host", ""), [])
+    return services
+
+
+def discover_mdns_machines(timeout=1.0):
+    """Browse DNS-SD for _m65jtag._tcp on every local IPv4 interface."""
+    packet = _mdns_query_packet(MDNS_SERVICE)
+    found = {}
+    sockets = []
+    for local_ip in local_ipv4_addresses() or ["0.0.0.0"]:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+            if local_ip != "0.0.0.0":
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+                s.bind((local_ip, 0))
+            s.setblocking(False)
+            s.sendto(packet, MDNS_GROUP)
+            sockets.append(s)
+        except OSError:
+            continue
+    try:
+        deadline = time.monotonic() + timeout
+        while sockets:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            readable, _, _ = select.select(sockets, [], [], remaining)
+            for s in readable:
+                try:
+                    buf, (src_ip, _src_port) = s.recvfrom(9000)
+                    services = _mdns_parse_response(buf)
+                except (OSError, ValueError, struct.error):
+                    continue
+                for instance, entry in services.items():
+                    ip = (entry.get("addrs") or [src_ip])[0]
+                    port = entry.get("port") or 80
+                    found[(ip, port)] = (instance, entry)
+    finally:
+        for s in sockets:
+            s.close()
+
+    machines = []
+    for (ip, port), (instance, entry) in found.items():
+        url = f"http://{ip}" if port == 80 else f"http://{ip}:{port}"
+        identity = parse_identity_text(entry.get("txt", {}).get("identity", ""))
+        if not identity:
+            probed = probe_http_identity(ip) if port == 80 else None
+            if not probed:
+                continue
+            identity = probed
+        host = entry.get("host") or instance
+        machines.append({
+            "kind": "web",
+            "device": url,
+            "url": url,
+            "identity": identity["identity"],
+            "board": identity["board"],
+            "name": identity["name"],
+            "description": f"{url} ({host.rstrip('.')})",
+        })
+    return machines
+
+
+def scan_web_machines(match_name=None):
     hosts = local_24_scan_hosts()
     if not hosts:
         return []
@@ -887,6 +1026,22 @@ def discover_web_machines(match_name=None):
     return sorted(machines, key=lambda m: (m.get("name", ""), m.get("device", "")))
 
 
+def discover_web_machines(match_name=None, scan=None):
+    """mDNS first; scan the local /24 too when listing, or when mDNS finds no match
+    (older firmware, or a network that drops multicast)."""
+    machines = {}
+    for info in discover_mdns_machines():
+        if match_name and not identity_matches(info, match_name):
+            continue
+        machines[info["url"]] = info
+    if scan is None:
+        scan = not (match_name and machines)
+    if scan:
+        for info in scan_web_machines(match_name):
+            machines.setdefault(info["url"], info)
+    return sorted(machines.values(), key=lambda m: (m.get("name", ""), m.get("device", "")))
+
+
 def resolve_machine_name(target, baud, quiet=False):
     usb_matches = [m for m in discover_usb_machines(baud) if identity_matches(m, target)]
     if len(usb_matches) == 1:
@@ -899,7 +1054,7 @@ def resolve_machine_name(target, baud, quiet=False):
         raise SystemExit(f"Multiple USB machines match {target}; use -s/--device:\n  {details}")
 
     if not quiet:
-        print(f"INFO: no USB machine named {target}; scanning local /24 HTTP port 80", file=sys.stderr)
+        print(f"INFO: no USB machine named {target}; looking on mDNS, then local /24 HTTP port 80", file=sys.stderr)
     web_matches = discover_web_machines(target)
     if len(web_matches) == 1:
         info = web_matches[0]
@@ -909,7 +1064,7 @@ def resolve_machine_name(target, baud, quiet=False):
     if len(web_matches) > 1:
         details = "\n  ".join(f"{m.get('identity')} {m.get('url')}" for m in web_matches)
         raise SystemExit(f"Multiple web machines match {target}; pass a URL:\n  {details}")
-    raise SystemExit(f"No MEGA65 JTAG machine named {target} found on USB or local /24 HTTP")
+    raise SystemExit(f"No MEGA65 JTAG machine named {target} found on USB, mDNS or local /24 HTTP")
 
 
 def resolve_target_arg(target, baud, quiet=False):
@@ -927,9 +1082,9 @@ def list_available_machines(baud):
     for info in discover_usb_machines(baud):
         rows.append(("usb", info.get("identity") or "r0:unnamed", info.get("description", info["device"])))
     for info in discover_web_machines():
-        rows.append(("web", info.get("identity") or "r0:unnamed", info.get("url", info["device"])))
+        rows.append(("web", info.get("identity") or "r0:unnamed", info.get("description", info["device"])))
     if not rows:
-        print("No MEGA65 JTAG machines found on USB or local /24 HTTP.")
+        print("No MEGA65 JTAG machines found on USB, mDNS or local /24 HTTP.")
         return 1
     for kind, identity, where in sorted(rows, key=lambda r: (r[1].lower(), r[0], r[2])):
         print(f"{kind:6} {identity:32} {where}")

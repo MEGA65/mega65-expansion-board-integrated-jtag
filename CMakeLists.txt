@@ -159,7 +159,8 @@ if(M65_ENABLE_WIFI_REMOTE)
         message(FATAL_ERROR "M65_ENABLE_WIFI_REMOTE requires a Pico W-class board, e.g. -DPICO_BOARD=pico_w")
     endif()
     target_compile_definitions(pico_m65jtag PRIVATE M65_WIFI_SUPPORTED=1)
-    target_link_libraries(pico_m65jtag pico_cyw43_arch_lwip_poll pico_lwip_sntp)
+    target_link_libraries(pico_m65jtag pico_cyw43_arch_lwip_poll pico_lwip_sntp pico_lwip_mdns)
+    target_sources(pico_m65jtag PRIVATE src/net_name.c)
 
     # Built-in copy of the default web interface, served when the SD card has
     # no WWW/ files, so the full interface works on any card.

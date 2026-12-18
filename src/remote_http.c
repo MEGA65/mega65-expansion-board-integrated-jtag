@@ -193,6 +193,7 @@ bool remote_http_theme_install_named(const char *theme_name, char *err, size_t e
 #include "lwip/pbuf.h"
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/tcp.h"
+#include "net_name.h"
 
 typedef enum {
     HTTP_RECV_HEADERS = 0,
@@ -6169,6 +6170,7 @@ static void wifi_shutdown(const char *reason)
         autofetch_cancel("wifi disabled by config", 0u);
     }
     if (cyw43_is_ready) cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    net_name_detach();
     http_is_active = false;
     wifi_assoc_state = WIFI_ASSOC_OFF;
     wifi_noip_timer_active = false;
@@ -6269,6 +6271,9 @@ void remote_http_init(void)
 
     cyw43_arch_enable_sta_mode();
     if (!http_cfg.dhcp) configure_static_ip();
+    // Hostname must be on the netif before the join so the first DHCP
+    // request carries it; also starts mDNS (<hostname>.local).
+    net_name_attach(&cyw43_state.netif[CYW43_ITF_STA], http_cfg.http_port);
 
     watchdog_hw->scratch[1] = WIFI_HW_STAGE_JOIN;
     int rc = cyw43_arch_wifi_connect_async(http_cfg.wifi_ssid,
@@ -6310,6 +6315,7 @@ void remote_http_poll(void)
     if (absolute_time_diff_us(now, wifi_poll_due) > 0) return;
     wifi_poll_due = delayed_by_us(now, M65_WIFI_POLL_INTERVAL_US);
     cyw43_arch_poll();
+    net_name_poll();
     if (wifi_assoc_state == WIFI_ASSOC_FAILED && wifi_recover_scheduled &&
         absolute_time_diff_us(now, wifi_recover_at) <= 0) {
         wifi_recover_scheduled = false;
@@ -6329,7 +6335,12 @@ bool remote_http_active(void)
 
 const char *remote_http_status(void)
 {
-    return http_status_buf;
+    if (!http_is_active || !net_name_hostname()[0]) return http_status_buf;
+    // Hostname can change after the join (rename, mDNS conflict): add it live.
+    static char status_with_host[sizeof http_status_buf + 80];
+    snprintf(status_with_host, sizeof status_with_host, "%s host=%s.local",
+             http_status_buf, net_name_hostname());
+    return status_with_host;
 }
 
 const char *remote_http_wifi_summary(void)
